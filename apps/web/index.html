@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Well Sanctuary — parametric scene (web)</title>
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div id="panel" class="panel">
+    <header class="head">
+      <div class="bar"></div>
+      <div>
+        <div class="title">WELL SANCTUARY</div>
+        <div class="sub">Parametric scene &middot; live rebuild</div>
+      </div>
+      <button id="collapse" class="round" title="Collapse">&ndash;</button>
+    </header>
+    <div id="body">
+      <div class="section cam">CAMERA</div>
+      <div id="views" class="grid cam"></div>
+      <div class="section">DISPLAY</div>
+      <div id="toggles" class="grid"></div>
+      <div class="section">DIMENSIONS</div>
+      <div id="sliders"></div>
+      <div id="stats" class="stats cam"></div>
+    </div>
+  </div>
+
+  <div id="hint" class="hint"></div>
+  <a class="gh" href="https://github.com/arseniosly/parametric-scenes" target="_blank" rel="noopener">GitHub</a>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

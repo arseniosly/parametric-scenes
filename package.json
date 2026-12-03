@@ -1,0 +1,14 @@
+{
+  "name": "parametric-scenes",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Parametric 3D scenes that rebuild live from a few sliders: one generator, several engine adapters.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w apps/web",
+    "build": "npm run build -w apps/web",
+    "test": "node --experimental-strip-types packages/core/test/run.ts"
+  }
+}

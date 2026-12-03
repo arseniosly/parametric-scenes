@@ -1,0 +1,40 @@
+name: Release Roblox kit
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag
+        default: kit-v1.0.0
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: roblox-kit
+      - name: Install Rojo
+        run: |
+          curl -sSL -o rojo.zip https://github.com/rojo-rbx/rojo/releases/download/v7.7.1/rojo-7.7.1-linux-x86_64.zip
+          unzip -q rojo.zip -d rojo-bin
+          chmod +x rojo-bin/rojo
+      - name: Build place and kit
+        run: |
+          mkdir -p build
+          ./rojo-bin/rojo build default.project.json -o build/WellSanctuary.rbxl
+          ./rojo-bin/rojo build kit.project.json -o build/WellSanctuaryKit.rbxm
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Well Sanctuary kit ${{ inputs.version }}
+          tag_name: ${{ inputs.version }}
+          target_commitish: roblox-kit
+          body: |
+            - **WellSanctuary.rbxl** — ready place: open in Roblox Studio and press Play.
+            - **WellSanctuaryKit.rbxm** — the kit to add to your own place (see README on the `roblox-kit` branch).
+          files: |
+            build/WellSanctuary.rbxl
+            build/WellSanctuaryKit.rbxm

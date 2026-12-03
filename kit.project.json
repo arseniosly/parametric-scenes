@@ -1,0 +1,9 @@
+{
+  "name": "WellSanctuaryKit",
+  "tree": {
+    "$className": "Folder",
+    "SanctuaryBuilder": { "$path": "src/shared/SanctuaryBuilder.luau" },
+    "SanctuaryAssets": { "$path": "assets/SanctuaryAssets.rbxm" },
+    "SanctuaryEditor": { "$path": "src/client/SanctuaryEditor.client.luau" }
+  }
+}

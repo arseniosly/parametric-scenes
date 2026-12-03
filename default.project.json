@@ -1,0 +1,80 @@
+{
+  "name": "WellSanctuary",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "SanctuaryBuilder": {
+        "$path": "src/shared/SanctuaryBuilder.luau"
+      },
+      "SanctuaryAssets": {
+        "$path": "assets/SanctuaryAssets.rbxm"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "SanctuaryEditor": {
+          "$path": "src/client/SanctuaryEditor.client.luau"
+        }
+      }
+    },
+    "Workspace": {
+      "SpawnLocation": {
+        "$className": "SpawnLocation",
+        "$properties": {
+          "Anchored": true,
+          "Position": [
+            0,
+            0.5,
+            0
+          ],
+          "Size": [
+            6,
+            1,
+            6
+          ],
+          "Transparency": 1,
+          "CanCollide": false
+        }
+      }
+    },
+    "Lighting": {
+      "$properties": {
+        "Ambient": [
+          0.235,
+          0.259,
+          0.259
+        ],
+        "OutdoorAmbient": [
+          0.549,
+          0.596,
+          0.588
+        ],
+        "Brightness": 3,
+        "GeographicLatitude": 28,
+        "GlobalShadows": true,
+        "EnvironmentDiffuseScale": 0.6,
+        "EnvironmentSpecularScale": 0.3,
+        "ExposureCompensation": 0.15,
+        "ShadowSoftness": 0.2
+      },
+      "Sky": {
+        "$path": "assets/lighting/Sky.rbxm"
+      },
+      "SunRays": {
+        "$path": "assets/lighting/SunRays.rbxm"
+      },
+      "Atmosphere": {
+        "$path": "assets/lighting/Atmosphere.rbxm"
+      },
+      "Bloom": {
+        "$path": "assets/lighting/Bloom.rbxm"
+      },
+      "DepthOfField": {
+        "$path": "assets/lighting/DepthOfField.rbxm"
+      },
+      "JuicyGrade": {
+        "$path": "assets/lighting/JuicyGrade.rbxm"
+      }
+    }
+  }
+}

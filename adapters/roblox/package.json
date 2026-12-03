@@ -1,0 +1,20 @@
+{
+  "name": "@parametric-scenes/roblox",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "sync": "node scripts/sync.mjs",
+    "build": "node scripts/sync.mjs && rbxtsc --type game",
+    "place": "npm run build && rojo build -o build/ParametricScenes.rbxl",
+    "parity": "lune run test/parity.luau out/shared"
+  },
+  "devDependencies": {
+    "@rbxts/compiler-types": "3.0.0-types.0",
+    "@rbxts/types": "^1.0.964",
+    "roblox-ts": "3.0.0",
+    "typescript": "^5.5.3"
+  },
+  "dependencies": {
+    "@rbxts/services": "^1.6.0"
+  }
+}

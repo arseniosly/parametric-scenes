@@ -103,10 +103,10 @@ export class Emitter {
   }
 
   /** Cylinder from p to q (radius = mean of r0, r1), extended by ext at both ends. */
-  seg(p: Vec3, q: Vec3, r0: number, r1: number, st: Style, ext = 0, decor = false): Primitive | null {
+  seg(p: Vec3, q: Vec3, r0: number, r1: number, st: Style, ext = 0, decor = false): Primitive | undefined {
     const d = v3.sub(q, p);
     const L = v3.len(d);
-    if (L < 1e-3) return null;
+    if (L < 1e-3) return undefined;
     const u = v3.mul(d, 1 / L);
     const mid = v3.mul(v3.add(p, q), 0.5);
     const up: Vec3 = Math.abs(u[1]) > 0.95 ? [1, 0, 0] : [0, 1, 0];

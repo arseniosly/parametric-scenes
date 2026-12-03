@@ -663,7 +663,7 @@ export const wellSanctuary: Scene = {
     { key: "D", label: "Courtyard diameter", min: 90, max: 180, step: 2, default: 120, unit: "studs" },
     { key: "W", label: "Well diameter", min: 12, max: 36, step: 1, default: 22, unit: "studs" },
   ],
-  constrain(p) {
+  constrain: (p) => {
     const maxW = Math.floor(2 * (p.D / 2 - 28.4));
     if (p.W > maxW) p.W = maxW;
   },

@@ -97,7 +97,7 @@ export interface ViewDef {
   id: string;
   label: string;
   /** Camera eye and target from current params. */
-  get(params: Record<string, number>): { eye: Vec3; target: Vec3; fov: number };
+  get: (params: Record<string, number>) => { eye: Vec3; target: Vec3; fov: number };
 }
 
 export interface Scene {
@@ -105,8 +105,8 @@ export interface Scene {
   title: string;
   params: ParamDef[];
   /** Fix params that break each other (e.g. well too wide for the courtyard). */
-  constrain?(p: Record<string, number>): void;
-  build(p: Record<string, number>): SceneOutput;
+  constrain?: (p: Record<string, number>) => void;
+  build: (p: Record<string, number>) => SceneOutput;
   views: ViewDef[];
   preview: PreviewStep[];
 }

@@ -1,0 +1,51 @@
+{
+  "name": "ParametricScenes",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "rbxts_include": {
+        "$path": "include",
+        "node_modules": {
+          "$className": "Folder",
+          "@rbxts": {
+            "$path": "node_modules/@rbxts"
+          }
+        }
+      },
+      "ParametricScenes": {
+        "$path": "out/shared"
+      },
+      "SanctuaryAssets": {
+        "$path": "assets/SanctuaryAssets.rbxm"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "ParametricScenesClient": {
+          "$path": "out/client"
+        }
+      }
+    },
+    "Workspace": {
+      "$properties": {},
+      "SpawnLocation": {
+        "$className": "SpawnLocation",
+        "$properties": {
+          "Anchored": true,
+          "Position": [
+            0,
+            0.5,
+            0
+          ],
+          "Size": [
+            6,
+            1,
+            6
+          ],
+          "Transparency": 1,
+          "CanCollide": false
+        }
+      }
+    }
+  }
+}

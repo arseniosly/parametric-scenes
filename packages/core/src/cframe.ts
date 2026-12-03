@@ -86,13 +86,13 @@ export class CF {
     return this.mul(CF.at(x, y, z));
   }
 
-  get right(): Vec3 {
+  rightVector(): Vec3 {
     return [this.r[0], this.r[3], this.r[6]];
   }
-  get up(): Vec3 {
+  upVector(): Vec3 {
     return [this.r[1], this.r[4], this.r[7]];
   }
-  get back(): Vec3 {
+  backVector(): Vec3 {
     return [this.r[2], this.r[5], this.r[8]];
   }
 
@@ -103,7 +103,7 @@ export class CF {
 }
 
 function mul3(a: number[], b: number[]): number[] {
-  const o = new Array<number>(9);
+  const o: number[] = [0, 0, 0, 0, 0, 0, 0, 0, 0];
   for (let i = 0; i < 3; i++)
     for (let j = 0; j < 3; j++) o[i * 3 + j] = a[i * 3] * b[j] + a[i * 3 + 1] * b[3 + j] + a[i * 3 + 2] * b[6 + j];
   return o;

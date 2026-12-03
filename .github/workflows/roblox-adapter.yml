@@ -1,0 +1,30 @@
+name: Roblox adapter
+
+on:
+  push:
+    branches: [main]
+    paths: ["packages/**", "adapters/roblox/**", ".github/workflows/roblox-adapter.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: adapters/roblox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - name: Install Rojo
+        run: |
+          curl -sSL -o rojo.zip https://github.com/rojo-rbx/rojo/releases/download/v7.7.1/rojo-7.7.1-linux-x86_64.zip
+          unzip -q rojo.zip -d rojo-bin && chmod +x rojo-bin/rojo
+      - run: mkdir -p build && ./rojo-bin/rojo build -o build/ParametricScenes.rbxl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ParametricScenes-roblox
+          path: adapters/roblox/build/ParametricScenes.rbxl

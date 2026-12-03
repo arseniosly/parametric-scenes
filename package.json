@@ -5,10 +5,13 @@
   "description": "Parametric 3D scenes that rebuild live from a few sliders: one generator, several engine adapters.",
   "license": "MIT",
   "type": "module",
-  "workspaces": ["packages/*", "apps/*"],
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
   "scripts": {
     "dev": "npm run dev -w apps/web",
     "build": "npm run build -w apps/web",
-    "test": "node --experimental-strip-types packages/core/test/run.ts"
+    "test": "node --experimental-strip-types packages/core/test/run.ts && node --experimental-strip-types packages/core/test/checksum.ts"
   }
 }

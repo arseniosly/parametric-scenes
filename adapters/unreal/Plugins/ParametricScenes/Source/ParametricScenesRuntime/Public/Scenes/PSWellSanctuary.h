@@ -1,0 +1,62 @@
+// Port of packages/scene-well/src/index.ts - keep in sync.
+//
+// Well Sanctuary: a sunken courtyard with a well, ruined walls, three gates, roots, a broken timber
+// walkway and a forest around it. 1 unit = 1 Roblox stud. Parameters: H (wall height), D (courtyard
+// diameter), W (well diameter). Pure function: params in, primitives out.
+//
+// PART 1 (task T3): gate constants, palette, GroundHeight, and Build up to the end of the "Gates"
+// group (Floor, Walls, Gates). Part 2 (T4) continues from `e.use("Forest")`.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Core/PSScene.h"
+#include "Core/PSEmitter.h"
+
+namespace PSWell
+{
+	// ---- fixed gate dimensions (do not depend on the sliders). Changing them breaks parity with TS.
+	/** Gate opening width. */
+	constexpr double OpenW = 14.0;
+	/** Arch springing height. */
+	constexpr double Spring = 15.0;
+	/** Arch radius. */
+	constexpr double ArchR = 7.0;
+	/** Arch apex height. */
+	constexpr double Apex = Spring + ArchR;
+	/** Gate block width. */
+	constexpr double GateW = 24.0;
+	/** Wall thickness (TS: T). */
+	constexpr double T = 5.0;
+	/** Gate block height. */
+	constexpr double GateH = Apex + 5.0;
+	/** Gate block depth (sticks 1.5 into the courtyard). */
+	constexpr double GD = 1.5 + T;
+	/** Door plane. */
+	constexpr double ZC = GD - 1.5;
+	/** Gate directions, degrees; the main entrance faces +Z (90). */
+	constexpr double GateDeg[3] = { 90.0, 210.0, 330.0 };
+
+	/** Gate dimensions bundle (TS: `Gate`), for the adapter's templates (arch-block, transom). */
+	namespace Gate
+	{
+		constexpr double OpenW = PSWell::OpenW, Spring = PSWell::Spring, ArchR = PSWell::ArchR, Apex = PSWell::Apex;
+		constexpr double GateW = PSWell::GateW, GateH = PSWell::GateH, GD = PSWell::GD, ZC = PSWell::ZC, T = PSWell::T;
+	}
+
+	/** Slider limits (TS: `Limits`). */
+	namespace Limits
+	{
+		constexpr double HMin = 36.0, HMax = 64.0;
+		constexpr double DMin = 90.0, DMax = 180.0;
+		constexpr double WMin = 12.0, WMax = 36.0;
+	}
+
+	/** Palette (TS: PALETTE built from HEX): style name -> sRGB colour + material. Built once, on first use. */
+	PARAMETRICSCENESRUNTIME_API const TMap<FString, FPSStyle>& GetPalette();
+
+	/** Height of the forest floor outside for wall height H (the courtyard is sunken below it). */
+	PARAMETRICSCENESRUNTIME_API double GroundHeight(double H);
+
+	/** Builds the scene. Part 1: only Floor, Walls and Gates prims are produced (lights, beams, ground, info: T4). */
+	PARAMETRICSCENESRUNTIME_API FPSSceneOutput Build(const FPSParams& Params);
+}

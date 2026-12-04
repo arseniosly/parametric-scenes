@@ -4,8 +4,7 @@
 // walkway and a forest around it. 1 unit = 1 Roblox stud. Parameters: H (wall height), D (courtyard
 // diameter), W (well diameter). Pure function: params in, primitives out.
 //
-// PART 1 (task T3): gate constants, palette, GroundHeight, and Build up to the end of the "Gates"
-// group (Floor, Walls, Gates). Part 2 (T4) continues from `e.use("Forest")`.
+// Complete port (tasks T3 + T4): gate constants, palette, GroundHeight, Build, Constrain, the scene definition.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -57,6 +56,12 @@ namespace PSWell
 	/** Height of the forest floor outside for wall height H (the courtyard is sunken below it). */
 	PARAMETRICSCENESRUNTIME_API double GroundHeight(double H);
 
-	/** Builds the scene. Part 1: only Floor, Walls and Gates prims are produced (lights, beams, ground, info: T4). */
+	/** Builds the whole scene: all prim groups, the 2 lights, the beam, the ground ring and `Info`. Params: H, D, W (call Constrain first). */
 	PARAMETRICSCENESRUNTIME_API FPSSceneOutput Build(const FPSParams& Params);
+
+	/** Slider constraint (TS: `constrain`): clamps W so the well fits inside the courtyard. Modifies Params in place. */
+	PARAMETRICSCENESRUNTIME_API void Constrain(FPSParams& Params);
+
+	/** The scene definition (TS: `wellSanctuary`): id "well-sanctuary", params H/D/W, constrain, build, 9 views, preview script. Built once. */
+	PARAMETRICSCENESRUNTIME_API const FPSSceneDef& GetSceneDef();
 }

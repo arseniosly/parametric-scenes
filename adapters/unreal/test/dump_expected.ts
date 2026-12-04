@@ -10,7 +10,7 @@ import { CF, Emitter, Rng, hashKeys } from "../../../packages/core/src/index.ts"
 const BASE: Record<string, number> = { H: 44, D: 120, W: 22 };
 const overs: Record<string, number>[] = [{}, { D: 90, H: 36, W: 12 }, { D: 180, H: 64, W: 36 }];
 
-// Groups summed into partialSum.FloorWallsGates (Unreal test ParametricScenes.Parity.GroupsPartial).
+// Groups summed into partialSum.FloorWallsGates (Unreal test ParametricScenes.Parity.Groups).
 const PARTIAL_GROUPS = new Set(["Floor", "Walls", "Gates"]);
 
 // Keys for the hashKeys map; the map key is the keys joined with "," (e.g. "Floor,0,Stone").

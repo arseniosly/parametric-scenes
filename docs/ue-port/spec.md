@@ -123,7 +123,8 @@ adapters/unreal/
 `FPSSceneOutput`, `APSSceneActor`, `APSViewController`, `UPSPanelWidget`.
 
 Комментарий у каждой функции: что делает и какие значения в ней можно менять руками (порог тени,
-`K`, `KLightSpot`, задержка перестройки 0.12 с, шаг кнопок ×4 и т. п.). Константы-настройки — `UPROPERTY(EditAnywhere)`.
+`K`, `KLightSpot`, задержка перестройки 0.12 с, шаг кнопок ×4 и т. п.). Константы-настройки адаптера (акторы,
+камера, UI) — `UPROPERTY(EditAnywhere)`. Числа самой сцены (`PSWellSanctuary`) остаются `constexpr`, как в TS: их правка ломает parity.
 
 ## 5. Проверка parity с Roblox
 

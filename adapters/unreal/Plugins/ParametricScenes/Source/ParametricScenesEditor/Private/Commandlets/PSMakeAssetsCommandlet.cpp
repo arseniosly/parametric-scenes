@@ -24,6 +24,15 @@
 
 #include "Adapter/PSConvert.h"
 #include "Adapter/PSSceneActor.h"
+#include "View/PSViewController.h"
+#include "View/PSGameMode.h"
+#include "CineCameraActor.h"
+#include "CineCameraComponent.h"
+#include "EngineUtils.h"
+#include "GameFramework/WorldSettings.h"
+#include "InputAction.h"
+#include "InputMappingContext.h"
+#include "InputCoreTypes.h"
 #include "Scenes/PSWellSanctuary.h"
 
 #include "Algo/Reverse.h"
@@ -515,6 +524,98 @@ namespace
 		return NewAsset;
 	}
 
+	// ===================================================== input assets (Enhanced Input)
+
+	// Folder of the input assets and the key map. Manually changeable: the keys (second column); the action names are used by APSViewController.
+	const TCHAR* const kInputDir = TEXT("/ParametricScenes/Input");
+	struct FPSKeyMap { const TCHAR* Action; FKey Key; };
+	const FPSKeyMap kKeyMaps[7] = {
+		{ TEXT("IA_PS_View1"), EKeys::One }, { TEXT("IA_PS_View2"), EKeys::Two }, { TEXT("IA_PS_View3"), EKeys::Three },
+		{ TEXT("IA_PS_Top"), EKeys::T }, { TEXT("IA_PS_Player"), EKeys::P }, { TEXT("IA_PS_Preview"), EKeys::V }, { TEXT("IA_PS_Reset"), EKeys::R } };
+
+	// Created / updated input assets (filled by MakeInputAssets; used when the level actors are linked).
+	UInputMappingContext* GContext = nullptr;
+	UInputAction* GActions[7] = {};
+
+	// Creates (or updates in place) the 7 boolean actions IA_PS_* and IMC_PS with the 7 key mappings of kKeyMaps; saves them.
+	// Returns the number of errors. Manually changeable: kKeyMaps.
+	int32 MakeInputAssets()
+	{
+		int32 Errors = 0;
+		bool bCreated = false;
+		for (int32 I = 0; I < 7; I++)
+		{
+			const FString Name = kKeyMaps[I].Action;
+			UInputAction* IA = FindOrCreate<UInputAction>(kInputDir, Name, bCreated, [](UPackage* Pkg, FName N, EObjectFlags F) { return NewObject<UInputAction>(Pkg, N, F); });
+			if (!IA) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot create %s"), *Name); Errors++; continue; }
+			IA->ValueType = EInputActionValueType::Boolean;
+			IA->MarkPackageDirty();
+			if (!SaveAsset(IA)) Errors++;
+			GActions[I] = IA;
+		}
+		UInputMappingContext* IMC = FindOrCreate<UInputMappingContext>(kInputDir, TEXT("IMC_PS"), bCreated, [](UPackage* Pkg, FName N, EObjectFlags F) { return NewObject<UInputMappingContext>(Pkg, N, F); });
+		if (!IMC) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot create IMC_PS")); return Errors + 1; }
+		IMC->UnmapAll();
+		for (int32 I = 0; I < 7; I++) if (GActions[I]) IMC->MapKey(GActions[I], kKeyMaps[I].Key);
+		IMC->MarkPackageDirty();
+		if (!SaveAsset(IMC)) Errors++;
+		GContext = IMC;
+		UE_LOG(LogPSMakeAssets, Display, TEXT("input: 7 actions + IMC_PS (%d mappings) %s"), IMC->GetMappings().Num(), bCreated ? TEXT("created") : TEXT("updated"));
+		return Errors;
+	}
+
+	// Tag / label of the camera and the view controller in the level.
+	const TCHAR* const kCameraActorName = TEXT("PS_Camera");
+	const TCHAR* const kViewActorName = TEXT("PS_ViewController");
+
+	// Adds what task T8 needs to a level world, only what is missing (manual edits stay): the CineCamera PS_Camera (configured by
+	// APSViewController::ConfigureCineCamera: 36 x 20.25 sensor, constrained aspect, no DOF), the APSViewController PS_ViewController (linked to the scene,
+	// the camera and the input assets) and the World Settings GameMode override APSGameMode. Returns false and logs on failure.
+	// Manually changeable: the camera start position (spawn line), which game mode is used.
+	bool EnsureViewActors(UWorld* World)
+	{
+		FActorSpawnParameters SP;
+		SP.ObjectFlags |= RF_Transactional;
+		APSSceneActor* Scene = nullptr;
+		ACineCameraActor* Cam = nullptr;
+		APSViewController* Ctrl = nullptr;
+		for (TActorIterator<APSSceneActor> It(World); It; ++It) { Scene = *It; break; }
+		for (TActorIterator<ACineCameraActor> It(World); It; ++It) if (It->Tags.Contains(kCameraActorName) || It->GetFName() == kCameraActorName) { Cam = *It; break; }
+		for (TActorIterator<APSViewController> It(World); It; ++It) { Ctrl = *It; break; }
+		bool bSpawnedCam = false, bSpawnedCtrl = false;
+		if (!Cam)
+		{
+			FActorSpawnParameters CP = SP; CP.Name = kCameraActorName;
+			Cam = World->SpawnActor<ACineCameraActor>(FVector::ZeroVector, FRotator::ZeroRotator, CP);
+			if (!Cam) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot spawn PS_Camera")); return false; }
+			Cam->Tags.AddUnique(kCameraActorName);
+			bSpawnedCam = true;
+			Cam->Tags.AddUnique(kCameraActorName);
+		}
+		if (bSpawnedCam) APSViewController::ConfigureCineCamera(Cam);
+		if (!Ctrl)
+		{
+			FActorSpawnParameters VP = SP; VP.Name = kViewActorName;
+			Ctrl = World->SpawnActor<APSViewController>(FVector::ZeroVector, FRotator::ZeroRotator, VP);
+			if (!Ctrl) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot spawn APSViewController")); return false; }
+			Ctrl->SetActorLabel(kViewActorName);
+			Ctrl->Tags.AddUnique(kViewActorName);
+			bSpawnedCtrl = true;
+		}
+		// Links are written only when the field is empty, so manual edits survive a second run (StartView, a re-linked camera, ...).
+		const auto Fill = [](auto& Field, auto* Value) { if (!Field) Field = Value; };
+		Fill(Ctrl->Scene, Scene);
+		Fill(Ctrl->Camera, Cam);
+		Fill(Ctrl->MappingContext, GContext);
+		Fill(Ctrl->ActionView1, GActions[0]); Fill(Ctrl->ActionView2, GActions[1]); Fill(Ctrl->ActionView3, GActions[2]); Fill(Ctrl->ActionTop, GActions[3]);
+		Fill(Ctrl->ActionPlayer, GActions[4]); Fill(Ctrl->ActionPreview, GActions[5]); Fill(Ctrl->ActionReset, GActions[6]);
+		AWorldSettings* WS = World->GetWorldSettings();
+		if (!WS) { UE_LOG(LogPSMakeAssets, Error, TEXT("no World Settings")); return false; }
+		if (!WS->DefaultGameMode) WS->DefaultGameMode = APSGameMode::StaticClass();
+		UE_LOG(LogPSMakeAssets, Display, TEXT("view actors: spawned camera=%d controller=%d (0 = already in the level, kept)"), bSpawnedCam ? 1 : 0, bSpawnedCtrl ? 1 : 0);
+		return true;
+	}
+
 	// ===================================================== the level
 
 	// Content path of the level (plugin Content/Maps) and the tag / label of the scene actor. Change together with the docs.
@@ -523,6 +624,36 @@ namespace
 
 	// ===================================================== the maker
 	bool BuildLevelFile(const FString& File);
+	bool AugmentLevel(const FString& File);
+
+	// Opens the existing level file, adds the missing T8 actors (EnsureViewActors) and saves it. Everything else in the level is kept.
+	// A copy File.bak is written before the save and removed after a successful one.
+	bool AugmentLevel(const FString& File)
+	{
+		UPackage* Pkg = LoadPackage(nullptr, *File, LOAD_None);
+		UWorld* World = Pkg ? UWorld::FindWorldInPackage(Pkg) : nullptr;
+		if (!World) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot load the level %s"), *File); return false; }
+		World->AddToRoot();
+		UWorld::InitializationValues IVS;
+		IVS.InitializeScenes(false).AllowAudioPlayback(false).RequiresHitProxies(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false).ShouldSimulatePhysics(false).EnableTraceCollision(false).SetTransactional(false).CreateFXSystem(false);
+		World->InitWorld(IVS);
+		const bool bOk = EnsureViewActors(World);
+		bool bSaved = false;
+		if (bOk)
+		{
+			const FString Backup = File + TEXT(".bak");
+			IFileManager::Get().Copy(*Backup, *File);
+			FSavePackageArgs Args;
+			Args.TopLevelFlags = RF_Public | RF_Standalone;
+			Args.SaveFlags = SAVE_NoError;
+			bSaved = UPackage::SavePackage(Pkg, World, *File, Args);
+			if (bSaved) IFileManager::Get().Delete(*Backup, false, true, true);
+			else UE_LOG(LogPSMakeAssets, Error, TEXT("Failed to save %s (backup kept as .bak)"), *File);
+		}
+		World->DestroyWorld(false);
+		World->RemoveFromRoot();
+		return bOk && bSaved;
+	}
 
 	// Creates /ParametricScenes/Maps/L_WellSanctuary: an empty (non World Partition) level with minimal sky / light and one APSSceneActor
 	// (label and tag PS_WellSanctuary, at 0,0,0, parameters at the defaults; it builds the scene in OnConstruction). An existing level is
@@ -536,7 +667,7 @@ namespace
 		bool bHaveBackup = false;
 		if (IFileManager::Get().FileExists(*File))
 		{
-			if (!bForce) { UE_LOG(LogPSMakeAssets, Display, TEXT("level exists, kept: %s (use -ForceLevel to recreate)"), *File); return true; }
+			if (!bForce) { UE_LOG(LogPSMakeAssets, Display, TEXT("level exists, kept: %s (use -ForceLevel to recreate); adding the T8 view actors if missing"), *File); return AugmentLevel(File); }
 			IFileManager::Get().Delete(*Backup, false, true, true);
 			if (IFileManager::Get().Move(*Backup, *File) == false) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot move %s to .bak"), *File); return false; }
 			bHaveBackup = true;
@@ -589,6 +720,8 @@ namespace
 		Scene->Rebuild(); // already built in OnConstruction; explicit so the log shows the numbers
 		UE_LOG(LogPSMakeAssets, Display, TEXT("level: %d parts, %d buckets, %d lights, %d beams, ground %d, Rebuild %.2f ms"),
 			Scene->LastPartCount, Scene->LastBucketCount, Scene->LastLightCount, Scene->LastBeamCount, Scene->LastGroundCount, Scene->LastRebuildMs);
+
+		if (!EnsureViewActors(World)) return false;
 
 		FSavePackageArgs Args;
 		Args.TopLevelFlags = RF_Public | RF_Standalone;
@@ -890,6 +1023,7 @@ int32 UPSMakeAssetsCommandlet::Main(const FString& Params)
 	UE_LOG(LogPSMakeAssets, Display, TEXT("PSMakeAssets: start"));
 	FPSAssetMaker Maker;
 	Maker.Run();
+	Maker.Errors += MakeInputAssets();
 	if (!MakeLevel(FParse::Param(*Params, TEXT("ForceLevel")))) Maker.Errors++;
 	UE_LOG(LogPSMakeAssets, Display, TEXT("PSMakeAssets: done, errors = %d"), Maker.Errors);
 	return Maker.Errors == 0 ? 0 : 1;

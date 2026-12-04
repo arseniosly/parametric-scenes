@@ -53,7 +53,7 @@ StaticMeshActor’ы (одна деталь = один актор). Маппин
 | `Beam` (FaceCamera, прозрачность 1→0.8→0.74→0.92) | `SM_PS_BeamCone` (конус вдоль +X, длина 100 см, диаметр 100·0.3/0.92 у начала и 100 у конца: w0/w1 в сцене постоянно; актор: X = |to−from|·K/100, Y=Z = w1·K/100) + `M_PS_Beam` (additive, unlit, затухание по длине теми же ключами) |
 | `Terrain` кольцо травы | `SM_PS_GroundRing` (кольцо inner..outer, глубина 12). inner = max(R, 90)+T+2.5 всегда 97.5, outer = 258 → меняется только высота `y`: двигаем компонент, не перестраиваем |
 | `Workspace.CurrentCamera`, CameraType Scriptable | `ACineCameraActor` `PS_Camera`, им управляет `APSViewController` |
-| `CameraType.Custom` (клавиша P) | обычный пешка-наблюдатель (DefaultPawn), стартует с текущей позиции камеры |
+| `CameraType.Custom` (клавиша P) | `ASpectatorPawn` (создаётся при P, уничтожается при следующем полёте), стартует с текущей позиции камеры; вертикальный fov 70, горизонтальный пересчитывается из аспекта окна каждый тик |
 | `ScreenGui` панель − / + | `WBP_PS_Panel` (UMG): заголовок, строка статистики, на каждый параметр — подпись, значение и **Slider** (min/max/step из `ParamDef`), кнопки − / + с шагом step×4 как в образце |
 | `UserInputService` клавиши | Enhanced Input `IMC_PS`: 1 overview, 2 eye, 3 banner, T top, P свободная камера, V превью, R сброс |
 | `RenderStepped` | `Tick` контроллера |
@@ -88,7 +88,7 @@ X_ue = M·(−c2)   Y_ue = M·c0   Z_ue = M·c1
 **Свет:** направление `dir` → `M·dir`, `FRotationMatrix::MakeFromX`.
 **Камера:** `eye/target/up` переводятся `M·K`. Roblox `FieldOfView` — **вертикальный** угол. CineCamera:
 сенсор 16:9 (36 × 20.25 мм), `FocalLength = 20.25 / (2·tan(fov/2))` — вертикальный угол совпадает при любом окне, ЕСЛИ
-камера держит соотношение 16:9 (`bConstrainAspectRatio`): по умолчанию CineCamera фиксирует горизонтальный угол. Вид `top`: up Roblox `(0,0,−1)` → UE `(1,0,0)`.
+камера держит соотношение 16:9 (`bConstrainAspectRatio`): по умолчанию CineCamera фиксирует горизонтальный угол. Компромисс: в окне не 16:9 будут поля (letterbox), а Roblox расширяет кадр по горизонтали. Вид `top`: up Roblox `(0,0,−1)` → UE `(1,0,0)`.
 
 Всё это — в одном файле `PSConvert.h/.cpp` (`ToUE(Vec3)`, `ToUETransform(prim) → FTransform`,
 `ToUEDir`, `FromUE` для обратной проверки). Другие файлы сами оси не переставляют.

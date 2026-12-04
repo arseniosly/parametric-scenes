@@ -3,10 +3,18 @@
 // Checks: PSTest::CheckActor on the loaded actor (defaults: 2720 parts, 35 buckets + the ground ring = 36 ISM components, no duplicates, no NaN);
 // a series of property edits (H, D, KSpot there and back through PostEditChangeProperty and RerunConstructionScripts) does not grow the
 // number of ISM components; after saving the level and opening it again the counts are the same; the level package depends on every
-// SM_PS_* mesh and MI_PS_* material (hard references saved with the actor, so a packaged game contains them).
+// SM_PS_* mesh and MI_PS_* material (hard references saved with the actor, so a packaged game contains them). T8: PS_ViewController (linked, 7 input actions), PS_Camera (constrained 36 x 20.25), IMC_PS with 7 mappings, GameMode override APSGameMode.
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSSceneActor.h"
+#include "View/PSViewController.h"
+#include "View/PSGameMode.h"
+#include "CineCameraActor.h"
+#include "CineCameraComponent.h"
+#include "InputMappingContext.h"
+#include "InputAction.h"
+#include "InputCoreTypes.h"
+#include "GameFramework/WorldSettings.h"
 #include "Adapter/PSSceneActorChecks.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
@@ -107,7 +115,53 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 	PSTest::CheckActor(*this, TEXT("[reopened]"), A, PSTest::MakeParams(A->H, A->D, A->W), 2720);
 	CheckIsmCount(*this, TEXT("[reopened]"), A, kDefaultBuckets);
 
-	// 4. Dependencies of the saved level package on all meshes and materials.
+	// 4. T8: the view controller, the camera, the input mapping context and the game mode of the level.
+	{
+		APSViewController* Ctrl = nullptr; ACineCameraActor* Cam = nullptr;
+		for (TActorIterator<APSViewController> It(World); It; ++It) { Ctrl = *It; break; }
+		for (TActorIterator<ACineCameraActor> It(World); It; ++It) if (It->GetActorLabel() == TEXT("PS_Camera")) { Cam = *It; break; }
+		if (TestNotNull(TEXT("[T8] PS_ViewController in the level"), Ctrl))
+		{
+			TestEqual(TEXT("[T8] controller label"), Ctrl->GetActorLabel(), FString(TEXT("PS_ViewController")));
+			TestTrue(TEXT("[T8] controller is linked to the scene actor"), Ctrl->Scene == A);
+			TestTrue(TEXT("[T8] controller is linked to PS_Camera"), Ctrl->Camera == Cam);
+			TestTrue(TEXT("[T8] all 7 input actions + IMC are set"), Ctrl->ActionView1 && Ctrl->ActionView2 && Ctrl->ActionView3 && Ctrl->ActionTop && Ctrl->ActionPlayer && Ctrl->ActionPreview && Ctrl->ActionReset && Ctrl->MappingContext);
+			TestEqual(TEXT("[T8] start view"), Ctrl->StartView, FName(TEXT("overview")));
+		}
+		if (TestNotNull(TEXT("[T8] PS_Camera in the level"), Cam))
+		{
+			UCineCameraComponent* C = Cam->GetCineCameraComponent();
+			TestTrue(TEXT("[T8] camera: bConstrainAspectRatio"), C->bConstrainAspectRatio);
+			TestEqual(TEXT("[T8] camera: sensor width"), static_cast<double>(C->Filmback.SensorWidth), 36.0);
+			TestEqual(TEXT("[T8] camera: sensor height"), static_cast<double>(C->Filmback.SensorHeight), 20.25);
+		}
+		UInputMappingContext* IMC = LoadObject<UInputMappingContext>(nullptr, TEXT("/ParametricScenes/Input/IMC_PS.IMC_PS"));
+		if (TestNotNull(TEXT("[T8] IMC_PS exists"), IMC))
+		{
+			TestEqual(TEXT("[T8] IMC_PS has 7 mappings"), IMC->GetMappings().Num(), 7);
+			FString Keys;
+			for (const FEnhancedActionKeyMapping& M : IMC->GetMappings()) Keys += M.Key.ToString() + TEXT(" ");
+			AddInfo(TEXT("IMC_PS keys: ") + Keys);
+			// Every controller action is the right asset and its key in IMC_PS is the right one (One -> View1 ... R -> Reset).
+			struct FExpect { const TCHAR* Name; const UInputAction* UInputAction_ = nullptr; FKey Key; };
+			APSViewController* C0 = Ctrl;
+			const FExpect Expect[7] = {
+				{ TEXT("IA_PS_View1"), C0 ? C0->ActionView1.Get() : nullptr, EKeys::One }, { TEXT("IA_PS_View2"), C0 ? C0->ActionView2.Get() : nullptr, EKeys::Two },
+				{ TEXT("IA_PS_View3"), C0 ? C0->ActionView3.Get() : nullptr, EKeys::Three }, { TEXT("IA_PS_Top"), C0 ? C0->ActionTop.Get() : nullptr, EKeys::T },
+				{ TEXT("IA_PS_Player"), C0 ? C0->ActionPlayer.Get() : nullptr, EKeys::P }, { TEXT("IA_PS_Preview"), C0 ? C0->ActionPreview.Get() : nullptr, EKeys::V },
+				{ TEXT("IA_PS_Reset"), C0 ? C0->ActionReset.Get() : nullptr, EKeys::R } };
+			for (const FExpect& E : Expect)
+			{
+				TestTrue(FString::Printf(TEXT("[T8] controller action %s is the asset %s"), E.Name, E.Name), E.UInputAction_ && E.UInputAction_->GetName() == E.Name);
+				const FEnhancedActionKeyMapping* M = IMC->GetMappings().FindByPredicate([&](const FEnhancedActionKeyMapping& X) { return X.Action && X.Action->GetName() == E.Name; });
+				TestTrue(FString::Printf(TEXT("[T8] IMC_PS maps %s to %s"), E.Name, *E.Key.ToString()), M && M->Key == E.Key);
+				TestTrue(FString::Printf(TEXT("[T8] the controller action %s is the one the IMC maps"), E.Name), M && E.UInputAction_ == M->Action.Get());
+			}
+		}
+		TestTrue(TEXT("[T8] World Settings: GameMode override = APSGameMode"), World->GetWorldSettings() && World->GetWorldSettings()->DefaultGameMode == APSGameMode::StaticClass());
+	}
+
+	// 5. Dependencies of the saved level package on all meshes and materials.
 	IAssetRegistry& Registry = FAssetRegistryModule::GetRegistry();
 	Registry.ScanFilesSynchronous({ File }, true);
 	TArray<FName> Deps;

@@ -1,0 +1,161 @@
+# Порт Well Sanctuary в Unreal Engine — спецификация
+
+Цель: `adapters/unreal` с тем же поведением, что `adapters/roblox`: те же параметры (H, D, W), те же
+ограничения (`constrain`), та же геометрия, панель со слайдерами, ракурсы камеры, авто-превью.
+Движок: UE 5.8, проект `D:\Unreal Projects\Parametric\ParametricScene` (модуль `ParametricScene`).
+
+Источник правды — `packages/core` и `packages/scene-well`. Их не меняем. Образец — `adapters/roblox`.
+
+## 1. Как сцена попадает в Unreal — выбранный подход
+
+**Генератор портируется на C++ один в один и работает в рантайме.** Адаптер вызывает `Build(P)` на каждое
+изменение слайдера и перерисовывает сцену инстансами.
+
+| Вариант | Почему нет / да |
+| --- | --- |
+| Предрасчёт JSON в Node, импорт в UE | Комбинаций 29×46×25 ≈ 33 000, живые слайдеры и превью невозможны |
+| JS-движок в UE (Puerts / UnrealJS) | Сторонний плагин, сборка V8, риск на 5.8 |
+| Python-скрипт редактора | Нет в рантайме (PIE / сборка), медленно на 3 000 деталей |
+| **C++-порт ядра и сцены** | Живая перестройка за миллисекунды, работает и в редакторе, и в игре. Точность проверяется той же контрольной суммой, что у Roblox (README адаптера) |
+
+Это тот же приём, что `sync.mjs` для Luau, только перевод ручной: TS → C++ построчно, с теми же именами
+функций и порядком вызовов RNG. В шапке каждого файла — ссылка на исходный TS-файл. При правке сцены в TS
+правится и C++ (parity-тест это ловит).
+
+**Отрисовка — инстансы, не тысяча акторов.** 2 300–3 800 деталей и перестройка каждые 0.12 с — для
+StaticMeshActor это слишком медленно. Один актор `APSSceneActor`, внутри по одному
+`UInstancedStaticMeshComponent` на корзину (группа × форма × материал × декор), цвет — через
+PerInstanceCustomData. Так же сделан веб-демо (`apps/web`, InstancedMesh по корзинам).
+Для того, кому нужны отдельные объекты, — редакторская команда **Bake**: превращает текущую сцену в
+StaticMeshActor’ы (одна деталь = один актор). Маппинг «Part → StaticMeshActor» выполняется ею.
+
+**Вся логика адаптера живёт в координатах Roblox.** Перевод в UE — одна функция на выходе (§3). Камера,
+полёт, вращение, превью считаются в studs и Roblox-осях, как в `main.client.ts`, и конвертируются в
+момент записи в компонент. Так поведение совпадает с образцом без пересчёта знаков углов.
+
+## 2. Маппинг сущностей Roblox → Unreal
+
+| Roblox (`adapter.ts`, `main.client.ts`) | Unreal |
+| --- | --- |
+| `Model "ParametricScene"` | `APSSceneActor` (метка `PS_WellSanctuary`) в уровне `L_WellSanctuary` |
+| `Folder` на группу (Floor, Walls, Gates…) | Корзины ISM с префиксом группы; при Bake — папка Outliner `ParametricScene/<Group>` |
+| `Part` block | инстанс `SM_PS_Cube` (единичный куб 100 см, пивот в центре) |
+| `Part` cylinder (ось = локальная X) | инстанс `SM_PS_Cylinder` (100 см, ось вдоль локальной Y UE, см. §3) |
+| `Part` ball / SpecialMesh Sphere (эллипсоид) | инстанс `SM_PS_Sphere` (диаметр 100 см), неравный масштаб = эллипсоид |
+| template `arch-block`, `transom` (CSG Union) | `SM_PS_ArchBlock`, `SM_PS_Transom`, геометрия как в `apps/web/src/main.ts` (`archBlockGeometry`, `transomGeometry`), вершины уже в кадре ворот, масштаб 1 |
+| `Part.Color` (sRGB) | PerInstanceCustomData[0..2] = цвет в **линейном** пространстве (sRGB → linear в C++) |
+| `Enum.Material` (9 логических) | `MI_PS_<Material>` от `M_PS_Base`; `neon` → `M_PS_Neon` (unlit/emissive) |
+| `decor` → CanCollide=false, без тени | корзина без коллизии, `CastShadow=false` |
+| `CastShadow = !decor && max(size) > 2.5` | то же правило, порог 2.5 stud — отдельная корзина |
+| `SpotLight` на невидимом якоре | `USpotLightComponent`: Outer = angle/2, AttenuationRadius = range×28, Intensity = brightness×`KLightSpot` |
+| `PointLight` | `UPointLightComponent`: AttenuationRadius = range×28, Intensity = brightness×`KLightPoint` |
+| `Beam` (FaceCamera, прозрачность 1→0.8→0.74→0.92) | `SM_PS_BeamCone` (усечённый конус) + `M_PS_Beam` (additive, unlit, затухание по длине теми же ключами) |
+| `Terrain` кольцо травы | `SM_PS_GroundRing` (кольцо inner..outer, глубина 12). inner = max(R, 90)+T+2.5 всегда 97.5, outer = 258 → меняется только высота `y`: двигаем компонент, не перестраиваем |
+| `Workspace.CurrentCamera`, CameraType Scriptable | `ACineCameraActor` `PS_Camera`, им управляет `APSViewController` |
+| `CameraType.Custom` (клавиша P) | обычный пешка-наблюдатель (DefaultPawn), стартует с текущей позиции камеры |
+| `ScreenGui` панель − / + | `WBP_PS_Panel` (UMG): заголовок, строка статистики, на каждый параметр — подпись, значение и **Slider** (min/max/step из `ParamDef`), кнопки − / + с шагом step×4 как в образце |
+| `UserInputService` клавиши | Enhanced Input `IMC_PS`: 1 overview, 2 eye, 3 banner, T top, P свободная камера, V превью, R сброс |
+| `RenderStepped` | `Tick` контроллера |
+
+Эффекты «storm» и «strike» в превью пропускаются — как в образце.
+
+## 3. Координаты
+
+Roblox: правая система, Y вверх, единица stud. UE: левая, Z вверх, единица см. `K = 28` см/stud.
+
+```
+UE.X = −Rbx.Z · K      UE.Y = Rbx.X · K      UE.Z = Rbx.Y · K
+```
+
+Матрица `M = [[0,0,−1],[1,0,0],[0,1,0]]`, det = −1: это смена правой системы на левую, сцена **не**
+зеркалится (взгляд Roblox вдоль −Z с правой рукой на +X = взгляд UE вдоль +X с правой рукой на +Y).
+
+**Поворот детали.** Столбцы Roblox-поворота `c0 c1 c2` (Right, Up, Back; хранение row-major, `r[row*3+col]`).
+Локальные оси UE берём так же, как мировые:
+```
+X_ue = M·(−c2)   Y_ue = M·c0   Z_ue = M·c1
+```
+(det = +1, настоящий поворот). `FMatrix(X_ue, Y_ue, Z_ue, Origin)` → `FQuat`.
+**Масштаб** единичного меша 100 см: `(size.z, size.x, size.y) · K / 100`.
+**Цилиндр:** ось Roblox — локальная X → в UE локальная Y. `SM_PS_Cylinder` делается с осью вдоль Y
+(или к базовому мешу добавляется фиксированный поворот Z→Y — решает builder, итог проверяется тестом).
+Диаметр = `min(size.y, size.z)` по обеим радиальным осям, длина = `size.x`.
+**Шаблоны:** вершины из `archBlockGeometry/transomGeometry` переводятся той же `M·K`; так как det(M) = −1,
+**порядок обхода треугольников надо развернуть**, иначе нормали смотрят внутрь.
+**Свет:** направление `dir` → `M·dir`, `FRotationMatrix::MakeFromX`.
+**Камера:** `eye/target/up` переводятся `M·K`. Roblox `FieldOfView` — **вертикальный** угол. CineCamera:
+сенсор 16:9 (36 × 20.25 мм), `FocalLength = 20.25 / (2·tan(fov/2))` — вертикальный угол совпадает при любом
+окне. Вид `top`: up Roblox `(0,0,−1)` → UE `(1,0,0)`.
+
+Всё это — в одном файле `PSConvert.h/.cpp` (`ToUE(Vec3)`, `ToUE(CF, Size, Shape) → FTransform`,
+`ToUEDir`, `FromUE` для обратной проверки). Другие файлы сами оси не переставляют.
+
+## 4. Именование и структура папок
+
+Префикс кода и ассетов — `PS` (Parametric Scenes). Имена латиницей, без `Part`, `Model`, `_1`, `.001`.
+
+```
+adapters/unreal/
+  README.md                      — как собрать, связать с проектом, запустить, parity
+  scripts/link_plugin.ps1        — junction <UE-проект>/Plugins/ParametricScenes → эта папка
+  scripts/make_assets.py         — создание мешей/материалов/WBP через Python редактора (повторяемо)
+  test/expected.json             — эталоны из Node (checksum, счёт по группам, первые значения RNG, виды)
+  Plugins/ParametricScenes/
+    ParametricScenes.uplugin
+    Source/ParametricScenesRuntime/
+      Public|Private/Core/       — PSCFrame, PSRng, PSEmitter, PSScene (порт packages/core)
+      Public|Private/Scenes/     — PSWellSanctuary (порт packages/scene-well)
+      Public|Private/Adapter/    — PSConvert, APSSceneActor (ISM, свет, луч, земля)
+      Public|Private/View/       — APSViewController (виды, полёт, вращение, превью, клавиши)
+      Public|Private/UI/         — UPSPanelWidget (база для WBP_PS_Panel)
+      Private/Tests/             — Automation-тесты ParametricScenes.*
+    Source/ParametricScenesEditor/ — команда Bake (и только редакторное)
+    Content/Meshes  Materials  UI  Input  Maps
+```
+
+Плагин лежит в репозитории; в проект UE подключается junction’ом (`Plugins/ParametricScenes`). Модуль
+проекта `ParametricScene` не трогаем.
+
+Ассеты: `SM_PS_*`, `M_PS_*`, `MI_PS_<Material>`, `WBP_PS_Panel`, `IA_PS_*`, `IMC_PS`, `L_WellSanctuary`.
+Компоненты ISM: `ISM_<Group>_<Shape>_<Material>[_Decor][_NoShadow]`. Акторы при Bake: `<Group>_<NNNN>`
+(номер = индекс примитива в группе). C++: `FPSCFrame`, `FPSRng`, `FPSEmitter`, `FPSPrimitive`,
+`FPSSceneOutput`, `APSSceneActor`, `APSViewController`, `UPSPanelWidget`.
+
+Комментарий у каждой функции: что делает и какие значения в ней можно менять руками (порог тени,
+`K`, `KLightSpot`, задержка перестройки 0.12 с, шаг кнопок ×4 и т. п.). Константы-настройки — `UPROPERTY(EditAnywhere)`.
+
+## 5. Проверка parity с Roblox
+
+Эталон — Node (`packages/core/test/checksum.ts`), он же сверяется с Luau. Уровни проверки:
+
+1. **Контрольная сумма** (тест `ParametricScenes.Parity.Checksum`): те же 3 случая и та же формула,
+   что в `checksum.ts`. Число деталей — точно; сумма — |Δ| ≤ 1e-3 (sin/cos C++ и V8 могут отличаться в
+   последнем бите). Эталон из `adapters/roblox/README.md`:
+   `D=120 H=44 W=22 parts=2720 sum=295610.598353`, `D=90 H=36 W=12 parts=2316 sum=248598.766116`,
+   `D=180 H=64 W=36 parts=3778 sum=427865.105837`.
+2. **Ядро** (`Parity.Rng`, `Parity.CFrame`): `hashKeys`, первые 8 значений `Rng.of("Tree",12)`,
+   `CF.angles/lookAt/sector` против `test/expected.json`.
+3. **По группам** (`Parity.Groups`): число деталей в каждой группе, `info`, свет, луч, земля — против `expected.json`.
+   При расхождении суммы тест печатает первый отличающийся примитив (индекс, группа) — по нему и чинить.
+4. **Конвертация** (`Parity.Convert`): для всех деталей `FromUE(ToUE(x)) == x` (1e-4) и для каждой
+   формы мировые 8 углов бокса в UE = `M·K`·углы в Roblox. Так ловятся лишние смещения пивота — главная
+   причина новых совпадающих граней.
+5. **Виды и превью** (`Parity.Views`): 9 видов при параметрах по умолчанию дают eye/target/fov из
+   `expected.json`; шаги превью — те же по числу и порядку.
+6. **В уровне** (через unreal-mcp, делает builder): число инстансов = числу деталей; меши `SM_PS_*`
+   имеют габарит ровно 100 см; нет инстансов с NaN. Визуальную сверку делает пользователь.
+
+Совпадающие грани и пересечения: генератор уже разносит соседние грани (`altTop`, разная толщина
+прутьев). Порт их не добавляет, если пройдены п. 1 и 4. Новые ассеты (шаблоны, кольцо земли, луч)
+проверяются отдельно: грани шаблонов не совпадают с гранями соседних блоков ворот (сверка с web-демо).
+
+Тесты запускает builder через `AutomationTestToolset` (unreal-mcp). ue-checker инструментов UE не имеет:
+он проверяет код, отчёт builder’а и числа.
+
+## 6. Сборка C++ и работа в уровне
+
+- Новые классы/модули требуют полной сборки: `Build.bat ParametricSceneEditor Win64 Development` при
+  закрытом редакторе, затем запуск редактора. Правки тел функций — Live Coding.
+- В уровне и в редакторе UE одновременно работает **один** агент. Задачи без UE (порт C++) могут идти
+  параллельно, но сборку запускает только тот, кто сейчас владеет редактором.
+- Ассеты создаются скриптом `make_assets.py` (повторяемо), а не руками, чтобы их можно было пересоздать.

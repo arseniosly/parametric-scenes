@@ -1,0 +1,32 @@
+{
+ "_note": "partial: only checksums from adapters/roblox/README.md; run dump_expected.ts with Node to fill the rest",
+ "cases": [
+  {
+   "params": {
+    "H": 44,
+    "D": 120,
+    "W": 22
+   },
+   "parts": 2720,
+   "sum": 295610.598353
+  },
+  {
+   "params": {
+    "H": 36,
+    "D": 90,
+    "W": 12
+   },
+   "parts": 2316,
+   "sum": 248598.766116
+  },
+  {
+   "params": {
+    "H": 64,
+    "D": 180,
+    "W": 36
+   },
+   "parts": 3778,
+   "sum": 427865.105837
+  }
+ ]
+}

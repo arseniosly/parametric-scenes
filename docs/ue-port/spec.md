@@ -134,7 +134,7 @@ adapters/unreal/
    `D=120 H=44 W=22 parts=2720 sum=295610.598353`, `D=90 H=36 W=12 parts=2316 sum=248598.766116`,
    `D=180 H=64 W=36 parts=3778 sum=427865.105837`.
 2. **Ядро** (`Parity.Rng`, `Parity.CFrame`): `hashKeys`, первые 8 значений `Rng.of("Tree",12)`,
-   `CF.angles/lookAt/sector` против `test/expected.json`.
+   `CF.angles`, `CF.lookAt`, `Emitter.sector` против `test/expected.json`.
 3. **По группам** (`Parity.Groups`): число деталей в каждой группе, `info`, свет, луч, земля — против `expected.json`.
    При расхождении суммы тест печатает первый отличающийся примитив (индекс, группа) — по нему и чинить.
 4. **Конвертация** (`Parity.Convert`): для всех деталей `FromUE(ToUE(x)) == x` (1e-4) и для каждой

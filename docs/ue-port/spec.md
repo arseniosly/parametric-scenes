@@ -99,7 +99,7 @@ X_ue = M·(−c2)   Y_ue = M·c0   Z_ue = M·c1
 adapters/unreal/
   README.md                      — как собрать, связать с проектом, запустить, parity
   scripts/link_plugin.ps1        — junction <UE-проект>/Plugins/ParametricScenes → эта папка
-  scripts/make_assets.py         — создание мешей/материалов/WBP через Python редактора (повторяемо)
+  scripts/make_assets.ps1        — закрытый редактор → UnrealEditor-Cmd -run=PSMakeAssets (меши, материалы)
   test/expected.json             — эталоны из Node (checksum, счёт по группам, первые значения RNG, виды)
   Plugins/ParametricScenes/
     ParametricScenes.uplugin
@@ -160,4 +160,5 @@ adapters/unreal/
   закрытом редакторе, затем запуск редактора. Правки тел функций — Live Coding.
 - В уровне и в редакторе UE одновременно работает **один** агент. Задачи без UE (порт C++) могут идти
   параллельно, но сборку запускает только тот, кто сейчас владеет редактором.
-- Ассеты создаются скриптом `make_assets.py` (повторяемо), а не руками, чтобы их можно было пересоздать.
+- Ассеты создаёт commandlet `PSMakeAssets` (модуль ParametricScenesEditor) при закрытом редакторе: повторяемо, из тех же
+  формул, что PSConvert. Через unreal-mcp Python редактора не исполняется (только песочница), поэтому не скрипт `.py`.

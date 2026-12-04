@@ -48,7 +48,7 @@ StaticMeshActor’ы (одна деталь = один актор). Маппин
 | `Enum.Material` (9 логических) | `MI_PS_<Material>` от `M_PS_Base`; `neon` → `M_PS_Neon` (unlit/emissive) |
 | `decor` → CanCollide=false, без тени | корзина без коллизии, `CastShadow=false` |
 | `CastShadow = !decor && max(size) > 2.5` | то же правило, порог 2.5 stud — отдельная корзина |
-| `SpotLight` на невидимом якоре | `USpotLightComponent`: Outer = angle/2, AttenuationRadius = range×28, Intensity = brightness×`KLightSpot` |
+| `SpotLight` на невидимом якоре | `USpotLightComponent`: Outer = angle/2, AttenuationRadius = range×28, Intensity = brightness×`KSpot` (по умолчанию `KLightSpotDefault`) |
 | `PointLight` | `UPointLightComponent`: AttenuationRadius = range×28, Intensity = brightness×`KLightPoint` |
 | `Beam` (FaceCamera, прозрачность 1→0.8→0.74→0.92) | `SM_PS_BeamCone` (усечённый конус) + `M_PS_Beam` (additive, unlit, затухание по длине теми же ключами) |
 | `Terrain` кольцо травы | `SM_PS_GroundRing` (кольцо inner..outer, глубина 12). inner = max(R, 90)+T+2.5 всегда 97.5, outer = 258 → меняется только высота `y`: двигаем компонент, не перестраиваем |
@@ -85,10 +85,10 @@ X_ue = M·(−c2)   Y_ue = M·c0   Z_ue = M·c1
 **порядок обхода треугольников надо развернуть**, иначе нормали смотрят внутрь.
 **Свет:** направление `dir` → `M·dir`, `FRotationMatrix::MakeFromX`.
 **Камера:** `eye/target/up` переводятся `M·K`. Roblox `FieldOfView` — **вертикальный** угол. CineCamera:
-сенсор 16:9 (36 × 20.25 мм), `FocalLength = 20.25 / (2·tan(fov/2))` — вертикальный угол совпадает при любом
-окне. Вид `top`: up Roblox `(0,0,−1)` → UE `(1,0,0)`.
+сенсор 16:9 (36 × 20.25 мм), `FocalLength = 20.25 / (2·tan(fov/2))` — вертикальный угол совпадает при любом окне, ЕСЛИ
+камера держит соотношение 16:9 (`bConstrainAspectRatio`): по умолчанию CineCamera фиксирует горизонтальный угол. Вид `top`: up Roblox `(0,0,−1)` → UE `(1,0,0)`.
 
-Всё это — в одном файле `PSConvert.h/.cpp` (`ToUE(Vec3)`, `ToUE(CF, Size, Shape) → FTransform`,
+Всё это — в одном файле `PSConvert.h/.cpp` (`ToUE(Vec3)`, `ToUETransform(prim) → FTransform`,
 `ToUEDir`, `FromUE` для обратной проверки). Другие файлы сами оси не переставляют.
 
 ## 4. Именование и структура папок
@@ -123,7 +123,7 @@ adapters/unreal/
 `FPSSceneOutput`, `APSSceneActor`, `APSViewController`, `UPSPanelWidget`.
 
 Комментарий у каждой функции: что делает и какие значения в ней можно менять руками (порог тени,
-`K`, `KLightSpot`, задержка перестройки 0.12 с, шаг кнопок ×4 и т. п.). Константы-настройки адаптера (акторы,
+`K`, `KSpot`/`KPoint`, задержка перестройки 0.12 с, шаг кнопок ×4 и т. п.). Константы-настройки адаптера (акторы,
 камера, UI) — `UPROPERTY(EditAnywhere)`. Числа самой сцены (`PSWellSanctuary`) остаются `constexpr`, как в TS: их правка ломает parity.
 
 ## 5. Проверка parity с Roblox

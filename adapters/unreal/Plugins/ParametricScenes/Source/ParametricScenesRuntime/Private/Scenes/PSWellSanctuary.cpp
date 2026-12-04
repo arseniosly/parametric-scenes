@@ -402,6 +402,7 @@ namespace PSWell
 			// kind, AFTER the rr()/chance() calls of the loop body, so the style is built here on demand in the same order.
 			// Tunable: weights, mix ranges (rr args) and base colours (changing them breaks parity with TS).
 			const double KindW[3] = { 0.4, 0.35, 0.25 };
+			// PatchStyle: builds the style of one forest-floor patch kind (0 earth, 1 dark grass, 2 light grass). Tunable: per-kind mix ranges and base colours (changing them breaks parity with TS).
 			auto PatchStyle = [&](int32 Kind) -> FPSStyle
 			{
 				// Each branch: S(...) first, then rr(...) (TS argument order), then mix, then the material override.
@@ -532,7 +533,9 @@ namespace PSWell
 			// Tunable: deck height 14, angular span -15..60 deg, broken section 14..31 deg, post step 9, plank step 1.45, 6 debris boards.
 			const double Deck = 14.0, A0 = -15.0 * D2R, A1 = 60.0 * D2R;
 			const double B0 = 14.0 * D2R, B1 = 31.0 * D2R;
+			// InBrk: true if polar angle A (rad) lies inside the railing gap (B0..B1), where no posts/rails are placed. Tunable: B0/B1 above.
 			auto InBrk = [&](double A) -> bool { return A > B0 && A < B1; };
+			// YawCF: frame at point P turned about Y by -A, so a post/rail faces along the arc at angle A. Tunable: the angle sign/offset (parity-critical).
 			auto YawCF = [&](const FVector& P, double A) -> FPSCFrame { return CfAtVec(P).Mul(FPSCFrame::Angles(0.0, -A, 0.0)); };
 			const int32 NPost = FloorI(((A1 - A0) * (R - 6.5)) / 9.0 + 0.5);
 			for (int32 I = 0; I <= NPost; I++)
@@ -559,8 +562,8 @@ namespace PSWell
 				const double Rad = I % 2 == 0 ? 0.4 : 0.43;
 				const double JoistR[2] = { R - 6.2, R - 1.8 };
 				for (const double Rj : JoistR) E.Seg(PS::Polar(C0, Rj, Deck - 0.72), PS::Polar(C1, Rj, Deck - 0.72), Rad, Rad, S("woodDark"), 0.15);
-				const double Rr2 = I % 2 == 0 ? 0.22 : 0.25;
-				E.Seg(PS::Polar(C0, R - 6.6, Deck + 3.6), PS::Polar(C1, R - 6.6, Deck + 3.6), Rr2, Rr2, S("wood"), 0.1);
+				const double JointR = I % 2 == 0 ? 0.22 : 0.25;
+				E.Seg(PS::Polar(C0, R - 6.6, Deck + 3.6), PS::Polar(C1, R - 6.6, Deck + 3.6), JointR, JointR, S("wood"), 0.1);
 			}
 			const int32 NP = FloorI(((A1 - A0) * (R - 3.4)) / 1.45 + 0.5);
 			for (int32 I = 0; I < NP; I++)
@@ -845,6 +848,7 @@ namespace PSWell
 		{
 			// Four scale dummies (no RNG; palette colours are taken as is). Tunable: positions/yaws in the calls below, body proportions in Figure.
 			const FPSStyle Leg = GetPalette().FindChecked(TEXT("figLeg")), Body = GetPalette().FindChecked(TEXT("fig")), Head = GetPalette().FindChecked(TEXT("figHead"));
+			// Figure: one scale dummy (2 legs, torso, 2 arms, head) with feet at (X, Y0, Z), turned by Yaw (rad). Tunable: body proportions in the E.Box/E.Cyl calls.
 			auto Figure = [&](double X, double Y0, double Z, double Yaw)
 			{
 				const FPSCFrame M = FPSCFrame::At(X, Y0, Z).Mul(FPSCFrame::Angles(0.0, Yaw, 0.0));
@@ -962,6 +966,7 @@ namespace PSWell
 			V.Id = Id; V.Label = Label; V.Get = MoveTemp(Get);
 			Arr.Add(MoveTemp(V));
 		};
+		// Pose: packs eye, target and vertical fov (degrees) into an FPSViewPose. Nothing to tune.
 		auto Pose = [](const FVector& Eye, const FVector& Target, double Fov) -> FPSViewPose
 		{
 			FPSViewPose P;
@@ -1014,30 +1019,35 @@ namespace PSWell
 		});
 
 		// Auto-preview script. Tunable: durations (seconds), target values of the sliders, spin speeds. Storm/strike steps are kept for parity (the adapter skips them).
+		// StepView: appends a "fly to view" step (View id, duration Dur seconds, spin speed Spin). Tunable: arguments at the call sites.
 		auto StepView = [](TArray<FPSPreviewStep>& Arr, const TCHAR* View, double Dur, double Spin)
 		{
 			FPSPreviewStep St;
 			St.Kind = EPSPreviewStepKind::View; St.View = View; St.Dur = Dur; St.Spin = Spin;
 			Arr.Add(St);
 		};
+		// StepWait: appends a pause of Dur seconds. Tunable: Dur at the call sites.
 		auto StepWait = [](TArray<FPSPreviewStep>& Arr, double Dur)
 		{
 			FPSPreviewStep St;
 			St.Kind = EPSPreviewStepKind::Wait; St.Dur = Dur;
 			Arr.Add(St);
 		};
+		// StepParam: appends a step moving slider Key to value To over Dur seconds. Tunable: arguments at the call sites.
 		auto StepParam = [](TArray<FPSPreviewStep>& Arr, const TCHAR* Key, double To, double Dur)
 		{
 			FPSPreviewStep St;
 			St.Kind = EPSPreviewStepKind::Param; St.Key = Key; St.To = To; St.Dur = Dur;
 			Arr.Add(St);
 		};
+		// StepToggle: appends an instant on/off switch step for toggle Key.
 		auto StepToggle = [](TArray<FPSPreviewStep>& Arr, const TCHAR* Key, bool bOn)
 		{
 			FPSPreviewStep St;
 			St.Kind = EPSPreviewStepKind::Toggle; St.Key = Key; St.bOn = bOn;
 			Arr.Add(St);
 		};
+		// StepStrike: appends a lightning-strike step (kept for parity; the adapter skips it).
 		auto StepStrike = [](TArray<FPSPreviewStep>& Arr)
 		{
 			FPSPreviewStep St;

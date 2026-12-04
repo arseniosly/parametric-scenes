@@ -1,0 +1,198 @@
+// Scene actor of the Unreal adapter. Counterpart of buildModel + paintGround in adapters/roblox/src/shared/adapter.ts
+// (docs/ue-port/spec.md sections 1, 2, 4): runs the Well Sanctuary generator (Constrain -> Build) and draws the result
+// with one UInstancedStaticMeshComponent per bucket (group x shape/template x material x decor x shadow), lights, the beam
+// and the grass ring. Transforms come ONLY from PSConvert (Roblox axes -> UE); this file never swaps axes itself.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Adapter/PSConvert.h"
+#include "Core/PSScene.h"
+#include "PSSceneActor.generated.h"
+
+class UInstancedStaticMeshComponent;
+class UStaticMeshComponent;
+class ULightComponent;
+class UMaterialInstanceDynamic;
+
+/**
+ * Well Sanctuary in the level. Tag/label "PS_WellSanctuary" is set by whoever places it (level L_WellSanctuary).
+ * Rebuild() regenerates the scene; the actor also rebuilds itself in OnConstruction (spawn, level load, a property edited in the
+ * details panel) unless bAutoRebuild is off. Components are transient (not saved in the level): the level stores only the parameters.
+ */
+UCLASS(BlueprintType, meta = (DisplayName = "PS Scene Actor"))
+class PARAMETRICSCENESRUNTIME_API APSSceneActor : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	/** Default of ShadowMinSize: the shadow rule of adapter.ts (part.CastShadow = !decor && max(size) > 2.5). */
+	static constexpr double DefaultShadowMinSize = 2.5;
+
+	/** Constructor: creates the root and takes H / D / W defaults from the scene definition (ParamDef.Default). Nothing to tune here. */
+	APSSceneActor();
+
+	// ---- parameters (ParamDef of PSWell::GetSceneDef): ranges are those of the sliders; W is clamped by Constrain.
+
+	/** Wall height, studs (slider 36..64, default 44). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Params", meta = (ClampMin = "36", ClampMax = "64"))
+	double H = 44.0;
+
+	/** Courtyard diameter, studs (slider 90..180, default 120). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Params", meta = (ClampMin = "90", ClampMax = "180"))
+	double D = 120.0;
+
+	/** Well diameter, studs (slider 12..36, default 22). Constrain shrinks it if it does not fit into the courtyard. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Params", meta = (ClampMin = "12", ClampMax = "36"))
+	double W = 22.0;
+
+	// ---- adapter settings
+
+	/** Spot-light intensity (candelas) per Roblox Brightness unit. Calibrate by eye; not parity-critical. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Lights")
+	double KSpot = PSConvert::KLightSpotDefault;
+
+	/** Point-light intensity (candelas) per Roblox Brightness unit. Calibrate by eye; not parity-critical. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Lights")
+	double KPoint = PSConvert::KLightPointDefault;
+
+	/** Create the light components of the scene. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
+	bool bShowLights = true;
+
+	/** Create the light shaft (cone mesh with M_PS_Beam). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
+	bool bShowBeam = true;
+
+	/** Create the grass ring around the scene (the Roblox Terrain counterpart). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
+	bool bShowGround = true;
+
+	/**
+	 * sRGB colour of the grass ring. The scene has no ground colour. (106, 127, 63) is my ASSUMPTION of the default colour of Roblox terrain
+	 * grass (Terrain:GetMaterialColor(Enum.Material.Grass) in a new place): to be checked against Studio, change here if it differs.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
+	FColor GroundColor = FColor(106, 127, 63);
+
+	/** Shadow threshold, studs: a part casts a shadow when it is not decor and its largest side is above this (adapter.ts: > 2.5). Part of the bucket name (_NoShadow). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show", meta = (ClampMin = "0"))
+	double ShadowMinSize = DefaultShadowMinSize;
+
+	/** Rebuild in OnConstruction (spawn, load, property change, move). Switch off to rebuild only by hand (Rebuild button). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
+	bool bAutoRebuild = true;
+
+	// ---- statistics of the last Rebuild (read only; used by the tests and by the panel text "N parts - X ms")
+
+	/** Number of primitives drawn (instances in all buckets). */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastPartCount = 0;
+
+	/** Number of ISM buckets alive after the last Rebuild. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastBucketCount = 0;
+
+	/** Buckets created / reused / removed by the last Rebuild (reuse = same key, instances cleared and refilled). */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastBucketsCreated = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastBucketsReused = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastBucketsRemoved = 0;
+
+	/** Time of Constrain + Build alone, ms. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	double LastBuildMs = 0.0;
+
+	/** Time of the whole Rebuild (generator + bucketing + components), ms. Target: about 30 ms for 3800 parts in the editor. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	double LastRebuildMs = 0.0;
+
+	/** Number of lights / beams / 1 if the ground ring exists after the last Rebuild. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastLightCount = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastBeamCount = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastGroundCount = 0;
+
+	// ---- operations
+
+	/**
+	 * Regenerates the scene from H, D, W (Constrain is applied first; the constrained W is written back to the property).
+	 * Same-key buckets are reused (ClearInstances + AddInstances), obsolete buckets are destroyed, the grass ring is only moved.
+	 * Manually changeable: the properties above.
+	 */
+	UFUNCTION(BlueprintCallable, CallInEditor, Category = "PS")
+	void Rebuild();
+
+	/**
+	 * Regenerates the scene from an explicit parameter set (keys H, D, W; missing keys take the defaults), e.g. from the panel sliders
+	 * or the tests. Does not change the H / D / W properties (except through Rebuild()). C++ only.
+	 */
+	void Rebuild(const FPSParams& Params);
+
+	/** All instances of all buckets (sum of GetInstanceCount). */
+	int32 GetInstanceCount() const;
+
+	/** Buckets by component name (ISM_<Group>_<Shape>_<Material>[_Decor][_NoShadow]). Read only; for the tests and tools. */
+	const TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>>& GetBuckets() const { return Buckets; }
+
+	/** Light, beam and ground-ring components of the last Rebuild. */
+	const TArray<TObjectPtr<ULightComponent>>& GetLights() const { return LightComps; }
+	const TArray<TObjectPtr<UStaticMeshComponent>>& GetBeams() const { return BeamComps; }
+	UInstancedStaticMeshComponent* GetGround() const { return GroundComp; }
+
+	/** Component name of the bucket a primitive goes to: ISM_<Group>_<Shape>_<Material>[_Decor][_NoShadow] (shadow rule: !decor && max(size) > 2.5). */
+	static FString BucketName(const FPSPrimitive& Prim, double ShadowMin = DefaultShadowMinSize);
+
+	/** Mesh asset paths and material names used by the adapter (constants in the .cpp: /ParametricScenes/Meshes/SM_PS_*, /Materials/MI_PS_*). */
+	static FString MeshPath(const FString& Name);
+	static FString MaterialPath(const FString& Name);
+
+	/** Assets the adapter draws with: name (SM_PS_Cube, MI_PS_Stone, ...) -> object. Filled by Rebuild (EnsureAssets) and SAVED WITH THE LEVEL: the level then holds hard references, so the cooker packs all meshes and materials into a packaged game. */
+	const TMap<FString, TObjectPtr<UObject>>& GetAssets() const { return Assets; }
+
+	/** Names of all adapter assets (7 meshes SM_PS_*, 9 materials MI_PS_*): the list EnsureAssets loads. Change together with the commandlet. */
+	static TArray<FString> AllAssetNames();
+
+protected:
+	/** Rebuilds when bAutoRebuild is on and the parameters or components changed since the last Rebuild. Nothing to tune. */
+	virtual void OnConstruction(const FTransform& Transform) override;
+
+private:
+	/** Bucket components by name. */
+	/** Hard references to the meshes and materials (see GetAssets). Empty in the class defaults on purpose: an instance whose map is filled differs from the defaults, so the level saves the references (a map equal to the CDO would not be saved and the cooker would not see it). */
+	UPROPERTY(EditAnywhere, Category = "PS|Assets")
+	TMap<FString, TObjectPtr<UObject>> Assets;
+
+	/** Bucket components by name. */
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UInstancedStaticMeshComponent>> Buckets;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ULightComponent>> LightComps;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UStaticMeshComponent>> BeamComps;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UInstancedStaticMeshComponent> GroundComp;
+
+	/** Key of the parameters of the last Rebuild (H, D, W, KSpot, KPoint, flags, ground colour) - OnConstruction skips identical ones. */
+	FString LastKey;
+
+	/** Creates / updates / removes the light components from Out.Lights (ToUELight; bShowLights, KSpot, KPoint). */
+	void SyncLights(const FPSSceneOutput& Out);
+	/** Creates / updates / removes the beam cones from Out.Beams (bShowBeam); skips degenerate beams (from == to, W1 <= 0). */
+	void SyncBeams(const FPSSceneOutput& Out);
+	/** Creates the grass ring once and then only moves it to ground.Y (bShowGround, GroundColor). */
+	void SyncGround(const FPSSceneOutput& Out);
+	/** Text key of everything that changes the picture (H, D, W, KSpot, KPoint, ShadowMinSize, show flags, GroundColor). */
+	FString MakeKey() const;
+	/** Loads every adapter asset into Assets (hard references); logs the missing ones. */
+	void EnsureAssets();
+	/** Asset from Assets by name, loaded and stored on first use; null (and an error log) if missing. */
+	UObject* GetAssetObject(const FString& Name);
+};

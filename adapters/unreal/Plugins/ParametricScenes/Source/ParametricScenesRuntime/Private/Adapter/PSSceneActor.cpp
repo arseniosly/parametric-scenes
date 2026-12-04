@@ -1,0 +1,456 @@
+// Port of the drawing part of adapters/roblox/src/shared/adapter.ts (makePart, buildModel, paintGround) to Unreal instancing.
+// See PSSceneActor.h and docs/ue-port/spec.md sections 1-4. This file never swaps Roblox -> UE axes by hand: positions, directions,
+// transforms and lights all go through PSConvert (ToUE, ToUETransform, ToUELight), including the ground ring height.
+#include "Adapter/PSSceneActor.h"
+
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/LightComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SceneComponent.h"
+#include "Components/SpotLightComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/CollisionProfile.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
+#include "Scenes/PSWellSanctuary.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogPSScene, Log, All);
+
+namespace
+{
+	// Content roots of the plugin assets made by the PSMakeAssets commandlet. Change only together with the commandlet.
+	const TCHAR* const kMeshDir = TEXT("/ParametricScenes/Meshes/");
+	const TCHAR* const kMaterialDir = TEXT("/ParametricScenes/Materials/");
+
+	// PerInstanceCustomData floats per instance: linear RGB read by M_PS_Base. Must stay 3 (the material expects it).
+	constexpr int32 kCustomFloats = 3;
+
+	// Shape codes inside the bucket key; templates take kTemplateBase + index of the template id.
+	constexpr int32 kShapeBlock = 0, kShapeCylinder = 1, kShapeBall = 2, kTemplateBase = 3;
+
+	// Keeps letters, digits and '_' of a name so it is usable inside a component name. No tuning.
+	FString SafeName(const FString& In)
+	{
+		FString Out;
+		for (const TCHAR C : In) Out.AppendChar(FChar::IsAlnum(C) ? C : TEXT('_'));
+		return Out.IsEmpty() ? FString(TEXT("Misc")) : Out;
+	}
+
+	// "arch-block" -> "ArchBlock", "transom" -> "Transom": mesh / shape name of a template id. No tuning.
+	FString PascalCase(const FString& In)
+	{
+		FString Out;
+		bool bUp = true;
+		for (const TCHAR C : In)
+		{
+			if (!FChar::IsAlnum(C)) { bUp = true; continue; }
+			Out.AppendChar(bUp ? FChar::ToUpper(C) : C);
+			bUp = false;
+		}
+		return Out;
+	}
+
+	// "stone" -> "Stone": material name for MI_PS_<Material>. No tuning.
+	FString MaterialName(EPSMaterial M)
+	{
+		FString S = PSMaterialToString(M);
+		if (!S.IsEmpty()) S[0] = FChar::ToUpper(S[0]);
+		return S;
+	}
+
+	// Shadow rule of adapter.ts: part.CastShadow = !decor && max(size) > ShadowMin (size = the scene size, not clamped). Tunable: ShadowMinSize of the actor.
+	bool CastsShadow(const FPSPrimitive& Prim, double ShadowMin)
+	{
+		return !Prim.bDecor && FMath::Max3(Prim.Size.X, Prim.Size.Y, Prim.Size.Z) > ShadowMin;
+	}
+
+	// Shape label (name part) and mesh asset name of a primitive: block -> Cube, ball -> Sphere, cylinder -> Cylinder, template -> its PascalCase id
+	// (arch-block -> SM_PS_ArchBlock, transom -> SM_PS_Transom). Change here to map a shape to another mesh.
+	void ShapeInfo(const FPSPrimitive& Prim, FString& OutShape, FString& OutMesh)
+	{
+		switch (Prim.Shape)
+		{
+		case EPSShape::Cylinder: OutShape = TEXT("Cylinder"); OutMesh = TEXT("SM_PS_Cylinder"); break;
+		case EPSShape::Ball:     OutShape = TEXT("Ball");     OutMesh = TEXT("SM_PS_Sphere");   break;
+		case EPSShape::Template: OutShape = PascalCase(Prim.Template); OutMesh = TEXT("SM_PS_") + OutShape; break;
+		default:                 OutShape = TEXT("Block");    OutMesh = TEXT("SM_PS_Cube");     break;
+		}
+	}
+
+	// One bucket collected before the components are touched.
+	struct FBucketData
+	{
+		FString Name;
+		FString MeshName;
+		FString MatName;
+		bool bDecor = false;
+		bool bShadow = false;
+		TArray<FTransform> Transforms;
+		TArray<float> Colors;
+	};
+
+	// Creates a transient instance component attached to the actor root (not saved in the level). Change Movable to Static only if the
+	// scene is never rebuilt at runtime.
+	template <class T>
+	T* MakeComp(AActor* Owner, const FString& Name)
+	{
+		T* C = NewObject<T>(Owner, FName(*Name), RF_Transient);
+		C->CreationMethod = EComponentCreationMethod::Instance;
+		Owner->AddInstanceComponent(C);
+		C->SetupAttachment(Owner->GetRootComponent());
+		C->SetMobility(EComponentMobility::Movable);
+		return C;
+	}
+
+	// Destroys a component and frees its name first (a destroyed component keeps its name until GC, which would break NewObject with the same name).
+	void KillComp(UActorComponent* C)
+	{
+		if (!IsValid(C)) return;
+		C->Rename(*(FString(TEXT("TRASH_")) + MakeUniqueObjectName(C->GetOuter(), C->GetClass()).ToString()), nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
+		C->DestroyComponent();
+	}
+
+}
+
+// Constructor: root component + defaults of H / D / W from the scene definition. Nothing to tune (edit the UPROPERTY defaults in the header for the other settings).
+APSSceneActor::APSSceneActor()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	USceneComponent* Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	Root->SetMobility(EComponentMobility::Movable);
+	SetRootComponent(Root);
+
+	const FPSParams Defaults = PSDefaults(PSWell::GetSceneDef());
+	if (const double* V = Defaults.Find(TEXT("H"))) H = *V;
+	if (const double* V = Defaults.Find(TEXT("D"))) D = *V;
+	if (const double* V = Defaults.Find(TEXT("W"))) W = *V;
+}
+
+// Path of a mesh asset ("SM_PS_Cube" -> "/ParametricScenes/Meshes/SM_PS_Cube.SM_PS_Cube"). Tunable: kMeshDir above.
+FString APSSceneActor::MeshPath(const FString& Name)
+{
+	return FString(kMeshDir) + Name + TEXT(".") + Name;
+}
+
+// Path of a material asset ("MI_PS_Stone" -> "/ParametricScenes/Materials/MI_PS_Stone.MI_PS_Stone"). Tunable: kMaterialDir above.
+FString APSSceneActor::MaterialPath(const FString& Name)
+{
+	return FString(kMaterialDir) + Name + TEXT(".") + Name;
+}
+
+// Bucket (component) name of a primitive: ISM_<Group>_<Shape>_<Material>[_Decor][_NoShadow]. Decor implies _NoShadow. ShadowMin = the shadow threshold (studs).
+FString APSSceneActor::BucketName(const FPSPrimitive& Prim, double ShadowMin)
+{
+	FString Shape, Mesh;
+	ShapeInfo(Prim, Shape, Mesh);
+	return FString::Printf(TEXT("ISM_%s_%s_%s%s%s"), *SafeName(Prim.Group), *Shape, *MaterialName(Prim.Material),
+		Prim.bDecor ? TEXT("_Decor") : TEXT(""), CastsShadow(Prim, ShadowMin) ? TEXT("") : TEXT("_NoShadow"));
+}
+
+// Sum of instances over all buckets. Nothing to tune.
+int32 APSSceneActor::GetInstanceCount() const
+{
+	int32 N = 0;
+	for (const TPair<FString, TObjectPtr<UInstancedStaticMeshComponent>>& P : Buckets)
+		if (P.Value) N += P.Value->GetInstanceCount();
+	return N;
+}
+
+// Text key of everything that influences the picture; OnConstruction skips a rebuild when it did not change. Nothing to tune.
+FString APSSceneActor::MakeKey() const
+{
+	return FString::Printf(TEXT("%.6f|%.6f|%.6f|%.3f|%.3f|%d%d%d|%08x|%.3f"), H, D, W, KSpot, KPoint, bShowLights, bShowBeam, bShowGround, GroundColor.ToPackedARGB(), ShadowMinSize);
+}
+
+// Rebuild in OnConstruction: runs at spawn, level load and after a property change in the details panel (and on a move, where the
+// key is unchanged and the components are alive, so nothing happens). Switch off with bAutoRebuild.
+void APSSceneActor::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	if (!bAutoRebuild || IsTemplate() || !GetWorld()) return;
+
+	bool bAlive = Buckets.Num() > 0 && LastKey == MakeKey();
+	for (const TPair<FString, TObjectPtr<UInstancedStaticMeshComponent>>& P : Buckets)
+		if (!IsValid(P.Value) || P.Value->GetOwner() != this) { bAlive = false; break; }
+	if (!bAlive) Rebuild();
+}
+
+// Rebuild from the properties H, D, W: Constrain, write the constrained W back, then the full Rebuild(Params). Nothing to tune.
+void APSSceneActor::Rebuild()
+{
+	FPSParams P;
+	P.Add(TEXT("H"), H);
+	P.Add(TEXT("D"), D);
+	P.Add(TEXT("W"), W);
+	const FPSSceneDef& Def = PSWell::GetSceneDef();
+	if (Def.Constrain) Def.Constrain(P);
+	W = P.FindRef(TEXT("W"));
+	Rebuild(P);
+}
+
+// The main function: Constrain -> Build -> buckets -> components, lights, beam, ground. Reuses components with the same key.
+// Manually changeable: ShadowMinSize (shadow threshold, adapter.ts 2.5), KSpot / KPoint, the show flags, GroundColor,
+// collision (BlockAll for solid parts, none for decor - see the collision block), mesh / material names (shape switch below).
+void APSSceneActor::Rebuild(const FPSParams& Params)
+{
+	if (IsTemplate() || !GetWorld()) return;
+	const double T0 = FPlatformTime::Seconds();
+
+	// ---- 1. generator (Constrain first, as the scene requires)
+	const FPSSceneDef& Def = PSWell::GetSceneDef();
+	FPSParams P = PSDefaults(Def);
+	for (const TPair<FString, double>& KV : Params) P.Add(KV.Key, KV.Value);
+	if (Def.Constrain) Def.Constrain(P);
+	const FPSSceneOutput Out = Def.Build(P);
+	const double T1 = FPlatformTime::Seconds();
+
+	// ---- 2. buckets: key = (group, shape or template, material, decor, shadow); transforms only through PSConvert
+	TArray<FBucketData> Data;
+	TMap<uint64, int32> KeyToBucket;
+	TMap<FString, int32> GroupIds, TemplateIds;
+	Data.Reserve(64);
+	KeyToBucket.Reserve(64);
+	for (const FPSPrimitive& Prim : Out.Prims)
+	{
+		const bool bShadow = CastsShadow(Prim, ShadowMinSize);
+		int32 ShapeCode = kShapeBlock;
+		FString ShapeName, MeshName;
+		ShapeInfo(Prim, ShapeName, MeshName);
+		if (Prim.Shape == EPSShape::Cylinder) ShapeCode = kShapeCylinder;
+		else if (Prim.Shape == EPSShape::Ball) ShapeCode = kShapeBall;
+		else if (Prim.Shape == EPSShape::Template) ShapeCode = kTemplateBase + TemplateIds.FindOrAdd(Prim.Template, TemplateIds.Num());
+		const int32 GroupId = GroupIds.FindOrAdd(Prim.Group, GroupIds.Num());
+		const uint64 Key = (((((uint64)GroupId * 32 + (uint64)ShapeCode) * 16 + (uint64)Prim.Material) * 2 + (Prim.bDecor ? 1 : 0)) * 2) + (bShadow ? 1 : 0);
+
+		int32* Found = KeyToBucket.Find(Key);
+		if (!Found)
+		{
+			FBucketData B;
+			const FString MatName = MaterialName(Prim.Material);
+			B.Name = BucketName(Prim, ShadowMinSize);
+			B.MeshName = MeshName;
+			B.MatName = TEXT("MI_PS_") + MatName; // neon -> MI_PS_Neon (made from M_PS_Neon by the commandlet)
+			B.bDecor = Prim.bDecor;
+			B.bShadow = bShadow;
+			Found = &KeyToBucket.Add(Key, Data.Add(MoveTemp(B)));
+		}
+		FBucketData& B = Data[*Found];
+		B.Transforms.Add(PSConvert::ToUETransform(Prim));
+		B.Colors.Add((float)PSConvert::SRGBToLinear(Prim.Color.X));
+		B.Colors.Add((float)PSConvert::SRGBToLinear(Prim.Color.Y));
+		B.Colors.Add((float)PSConvert::SRGBToLinear(Prim.Color.Z));
+	}
+
+	// ---- 3. components: reuse (same name = same key), create the missing, destroy the obsolete
+	EnsureAssets();
+	TSet<FString> Used;
+	int32 Created = 0, Reused = 0, Removed = 0, Parts = 0;
+	for (FBucketData& B : Data)
+	{
+		UStaticMesh* Mesh = Cast<UStaticMesh>(GetAssetObject(B.MeshName));
+		UMaterialInterface* Mat = Cast<UMaterialInterface>(GetAssetObject(B.MatName));
+		if (!Mesh || !Mat) continue;
+
+		UInstancedStaticMeshComponent* C = Buckets.FindRef(B.Name);
+		const bool bReuse = IsValid(C) && C->GetOwner() == this && C->GetStaticMesh() == Mesh;
+		if (!bReuse)
+		{
+			KillComp(C);
+			C = MakeComp<UInstancedStaticMeshComponent>(this, B.Name);
+			C->SetStaticMesh(Mesh);
+			C->SetMaterial(0, Mat);
+			C->SetNumCustomDataFloats(kCustomFloats);
+			C->SetCastShadow(B.bShadow);
+			C->SetCanEverAffectNavigation(false);
+			// Collision: decor has none (adapter.ts CanCollide = false); everything else blocks. Manually changeable.
+			if (B.bDecor) C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			else { C->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName); C->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics); }
+			Buckets.Add(B.Name, C);
+			Created++;
+		}
+		else
+		{
+			C->ClearInstances();
+			Reused++;
+		}
+		C->PreAllocateInstancesMemory(B.Transforms.Num());
+		C->AddInstances(B.Transforms, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/false, /*bUpdateNavigation=*/false);
+		for (int32 I = 0; I < B.Transforms.Num(); I++)
+			C->SetCustomData(I, MakeArrayView(&B.Colors[I * kCustomFloats], kCustomFloats), false);
+		if (!bReuse) C->RegisterComponent();
+		else C->MarkRenderStateDirty();
+		Used.Add(B.Name);
+		Parts += B.Transforms.Num();
+	}
+	TArray<FString> Obsolete;
+	for (const TPair<FString, TObjectPtr<UInstancedStaticMeshComponent>>& KV : Buckets)
+		if (!Used.Contains(KV.Key)) Obsolete.Add(KV.Key);
+	for (const FString& Name : Obsolete)
+	{
+		KillComp(Buckets.FindRef(Name));
+		Buckets.Remove(Name);
+		Removed++;
+	}
+
+	// ---- 4. lights, beam, ground
+	SyncLights(Out);
+	SyncBeams(Out);
+	SyncGround(Out);
+
+	LastKey = MakeKey();
+	LastPartCount = Parts;
+	LastBucketCount = Buckets.Num();
+	LastBucketsCreated = Created;
+	LastBucketsReused = Reused;
+	LastBucketsRemoved = Removed;
+	LastLightCount = LightComps.Num();
+	LastBeamCount = BeamComps.Num();
+	LastGroundCount = GroundComp ? 1 : 0;
+	LastBuildMs = (T1 - T0) * 1000.0;
+	LastRebuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
+	UE_LOG(LogPSScene, Display, TEXT("Rebuild H=%.0f D=%.0f W=%.0f: %d parts, %d buckets (%d created, %d reused, %d removed), generator %.2f ms, total %.2f ms"),
+		P.FindRef(TEXT("H")), P.FindRef(TEXT("D")), P.FindRef(TEXT("W")), Parts, Buckets.Num(), Created, Reused, Removed, LastBuildMs, LastRebuildMs);
+}
+
+// Lights: USpotLightComponent / UPointLightComponent via PSConvert::ToUELight (Movable, candelas). Components of the right kind are
+// updated in place. Manually changeable: KSpot / KPoint (intensity per Roblox Brightness), Shadows (taken from the scene light).
+void APSSceneActor::SyncLights(const FPSSceneOutput& Out)
+{
+	const int32 N = bShowLights ? Out.Lights.Num() : 0;
+	for (int32 I = N; I < LightComps.Num(); I++) KillComp(LightComps[I]);
+	LightComps.SetNum(FMath::Min(LightComps.Num(), N));
+	for (int32 I = 0; I < N; I++)
+	{
+		const FPSLight& L = Out.Lights[I];
+		const PSConvert::FPSUELight U = PSConvert::ToUELight(L, KSpot, KPoint);
+		UClass* Want = U.bIsSpot ? USpotLightComponent::StaticClass() : UPointLightComponent::StaticClass();
+		ULocalLightComponent* LC = I < LightComps.Num() ? Cast<ULocalLightComponent>(LightComps[I].Get()) : nullptr;
+		const bool bNew = !IsValid(LC) || LC->GetClass() != Want;
+		if (bNew)
+		{
+			KillComp(LC);
+			const FString Name = FString::Printf(TEXT("Light_%d_%s"), I, *SafeName(L.Name));
+			LC = U.bIsSpot ? static_cast<ULocalLightComponent*>(MakeComp<USpotLightComponent>(this, Name)) : static_cast<ULocalLightComponent*>(MakeComp<UPointLightComponent>(this, Name));
+			if (I < LightComps.Num()) LightComps[I] = LC; else LightComps.Add(LC);
+		}
+		LC->SetRelativeLocationAndRotation(U.Location, U.Rotation);
+		LC->IntensityUnits = ELightUnits::Candelas;
+		LC->SetLightColor(U.Color, /*bSRGB=*/false);
+		LC->SetIntensity((float)U.Intensity);
+		LC->SetAttenuationRadius((float)U.AttenuationRadius);
+		LC->SetCastShadows(L.Shadows.Get(false));
+		if (USpotLightComponent* Spot = Cast<USpotLightComponent>(LC))
+		{
+			Spot->SetInnerConeAngle(0.0f);
+			Spot->SetOuterConeAngle((float)U.OuterConeAngle);
+		}
+		if (bNew) LC->RegisterComponent();
+	}
+}
+
+// Beam: SM_PS_BeamCone (cone along +X, 100 cm long, end diameter 100 cm) scaled X = |to - from| * K / 100, Y = Z = W1 * K / 100,
+// start at ToUE(from), X axis towards ToUE(to). Colour = BeamColor of the dynamic instance of M_PS_Beam (sRGB -> linear).
+// W0 is fixed in the mesh (0.3 / 0.92 of the end width; the test Actor checks that the scene still gives this ratio). Manually changeable: bShowBeam.
+void APSSceneActor::SyncBeams(const FPSSceneOutput& Out)
+{
+	// Degenerate beams (from == to, or no width) are skipped: no NaN rotation / zero scale.
+	TArray<const FPSBeam*> Valid;
+	if (bShowBeam)
+		for (const FPSBeam& Bm : Out.Beams)
+			if ((Bm.To - Bm.From).SizeSquared() > 1e-12 && Bm.W1 > 0.0) Valid.Add(&Bm);
+	const int32 N = Valid.Num();
+	for (int32 I = N; I < BeamComps.Num(); I++) KillComp(BeamComps[I]);
+	BeamComps.SetNum(FMath::Min(BeamComps.Num(), N));
+	if (N == 0) return;
+	UStaticMesh* Mesh = Cast<UStaticMesh>(GetAssetObject(TEXT("SM_PS_BeamCone")));
+	if (!Mesh) return;
+	for (int32 I = 0; I < N; I++)
+	{
+		const FPSBeam& B = *Valid[I];
+		UStaticMeshComponent* C = I < BeamComps.Num() ? BeamComps[I].Get() : nullptr;
+		const bool bNew = !IsValid(C);
+		if (bNew)
+		{
+			C = MakeComp<UStaticMeshComponent>(this, FString::Printf(TEXT("Beam_%d_%s"), I, *SafeName(B.Name)));
+			C->SetStaticMesh(Mesh);
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			C->SetCastShadow(false);
+			C->SetCanEverAffectNavigation(false);
+			C->CreateDynamicMaterialInstance(0);
+			if (I < BeamComps.Num()) BeamComps[I] = C; else BeamComps.Add(C);
+		}
+		const FVector A = PSConvert::ToUE(B.From), E = PSConvert::ToUE(B.To);
+		const double LenScale = (B.To - B.From).Size() * PSConvert::K / PSConvert::kUnitMeshCm;
+		const double WScale = B.W1 * PSConvert::K / PSConvert::kUnitMeshCm;
+		const FQuat Rot = FRotationMatrix::MakeFromX(E - A).ToQuat();
+		C->SetRelativeTransform(FTransform(Rot, A, FVector(LenScale, WScale, WScale)));
+		if (UMaterialInstanceDynamic* Mid = Cast<UMaterialInstanceDynamic>(C->GetMaterial(0)))
+			Mid->SetVectorParameterValue(TEXT("BeamColor"), FLinearColor((float)PSConvert::SRGBToLinear(B.Color.X), (float)PSConvert::SRGBToLinear(B.Color.Y), (float)PSConvert::SRGBToLinear(B.Color.Z)));
+		if (bNew) C->RegisterComponent();
+	}
+}
+
+// Ground ring (paintGround): SM_PS_GroundRing (inner 97.5, outer 258 studs, top at local z = 0) with MI_PS_Grass; ONE instance,
+// created once - later rebuilds only move the component to Z = ground.Y * K (paintGround also caches). If the scene ever changes
+// Inner / Outer the baked mesh no longer matches: a warning is logged. Manually changeable: GroundColor, bShowGround.
+void APSSceneActor::SyncGround(const FPSSceneOutput& Out)
+{
+	if (!bShowGround || !Out.Ground.IsSet())
+	{
+		if (GroundComp) { KillComp(GroundComp); GroundComp = nullptr; }
+		return;
+	}
+	const FPSGroundRing& G = Out.Ground.GetValue();
+	if (!FMath::IsNearlyEqual(G.Inner, PSWell::GroundRing::Inner, 1e-6) || !FMath::IsNearlyEqual(G.Outer, PSWell::GroundRing::Outer, 1e-6))
+		UE_LOG(LogPSScene, Warning, TEXT("ground ring %.3f..%.3f differs from the baked mesh %.3f..%.3f; re-run PSMakeAssets"), G.Inner, G.Outer, PSWell::GroundRing::Inner, PSWell::GroundRing::Outer);
+
+	const FLinearColor Lin(PSConvert::SRGBToLinear(GroundColor.R / 255.0), PSConvert::SRGBToLinear(GroundColor.G / 255.0), PSConvert::SRGBToLinear(GroundColor.B / 255.0));
+	if (!IsValid(GroundComp))
+	{
+		UStaticMesh* Mesh = Cast<UStaticMesh>(GetAssetObject(TEXT("SM_PS_GroundRing")));
+		UMaterialInterface* Mat = Cast<UMaterialInterface>(GetAssetObject(TEXT("MI_PS_Grass")));
+		if (!Mesh || !Mat) return;
+		GroundComp = MakeComp<UInstancedStaticMeshComponent>(this, TEXT("Ground"));
+		GroundComp->SetStaticMesh(Mesh);
+		GroundComp->SetMaterial(0, Mat);
+		GroundComp->SetNumCustomDataFloats(kCustomFloats);
+		GroundComp->SetCastShadow(false);
+		GroundComp->SetCanEverAffectNavigation(false);
+		GroundComp->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		GroundComp->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		GroundComp->AddInstance(FTransform::Identity, /*bWorldSpace=*/false);
+		GroundComp->RegisterComponent();
+	}
+	const float Rgb[3] = { Lin.R, Lin.G, Lin.B };
+	GroundComp->SetCustomData(0, MakeArrayView(Rgb, 3), true);
+	// Height through PSConvert (Roblox up = Y): ToUE(0, G.Y, 0) = (0, 0, G.Y * K).
+	GroundComp->SetRelativeLocation(PSConvert::ToUE(FVector(0.0, G.Y, 0.0)));
+}
+
+// Names of all assets of the adapter: 7 meshes + 9 materials (MI_PS_<Material>). Change together with PSMakeAssets.
+TArray<FString> APSSceneActor::AllAssetNames()
+{
+	TArray<FString> Names = { TEXT("SM_PS_Cube"), TEXT("SM_PS_Sphere"), TEXT("SM_PS_Cylinder"), TEXT("SM_PS_ArchBlock"), TEXT("SM_PS_Transom"), TEXT("SM_PS_BeamCone"), TEXT("SM_PS_GroundRing") };
+	for (const TCHAR* M : { TEXT("Stone"), TEXT("Wood"), TEXT("Grass"), TEXT("Leafy"), TEXT("Ground"), TEXT("Metal"), TEXT("Fabric"), TEXT("Plastic"), TEXT("Neon") })
+		Names.Add(FString(TEXT("MI_PS_")) + M);
+	return Names;
+}
+
+// Loads every adapter asset into the Assets map (hard references, saved with the level so the cooker packs them). Missing assets are logged.
+// Nothing to tune.
+void APSSceneActor::EnsureAssets()
+{
+	for (const FString& Name : AllAssetNames()) GetAssetObject(Name);
+}
+
+// One asset by name ("SM_PS_Cube"): from the Assets map, else loaded from /ParametricScenes/Meshes|Materials and stored. Null + error log if missing.
+UObject* APSSceneActor::GetAssetObject(const FString& Name)
+{
+	if (const TObjectPtr<UObject>* Hit = Assets.Find(Name)) if (IsValid(Hit->Get())) return Hit->Get();
+	const FString Path = Name.StartsWith(TEXT("SM_")) ? MeshPath(Name) : MaterialPath(Name);
+	UObject* Obj = LoadObject<UObject>(nullptr, *Path, nullptr, LOAD_Quiet | LOAD_NoWarn);
+	if (!Obj) { UE_LOG(LogPSScene, Error, TEXT("asset not found: %s (run adapters/unreal/scripts/make_assets.ps1)"), *Path); return nullptr; }
+	Assets.Add(Name, Obj);
+	return Obj;
+}

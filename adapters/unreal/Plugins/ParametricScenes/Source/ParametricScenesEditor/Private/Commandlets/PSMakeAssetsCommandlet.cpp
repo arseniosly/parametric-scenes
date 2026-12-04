@@ -8,9 +8,9 @@
 //   SM_PS_Transom     extrusion of the half disc above the doors (transomGeometry), same conversion.
 //   SM_PS_BeamCone    truncated cone along +X from 0 to 100, open ends, UV.x = along the length 0..1.
 //   SM_PS_GroundRing  ring in the XY plane, top at z = 0, goes down by the ring depth; top + inner + outer walls.
-// Collision decision: only Cube (box) and Sphere (sphere) get a SIMPLE shape. No mesh gets complex-per-triangle collision
-// of its own: instances that need blocking (fence, rocks, ...) are given collision by the scene actor (T7) or invisible
-// boxes, decor instances use no collision at all.
+// Collision decision: Cube (box), Sphere (sphere) and Cylinder (one convex hull) get SIMPLE shapes, cheap for thousands of instances.
+// ArchBlock (the arch opening is a hole), Transom (half disc) and GroundRing (a ring with a hole) are NOT convex, so they use their own triangles
+// ("use complex as simple"); they have few instances (6 gate blocks, 6 transoms, 1 ring). The BeamCone has none. Decor instances switch collision off in APSSceneActor.
 //
 // Materials (/ParametricScenes/Materials): M_PS_Base (lit, colour from PerInstanceCustomData), MI_PS_<Stone..Plastic>,
 // M_PS_Neon (unlit emissive) + MI_PS_Neon, M_PS_Beam (additive translucent, opacity by UV.x).
@@ -23,9 +23,18 @@
 #include "PSMakeAssetsCommandlet.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSSceneActor.h"
 #include "Scenes/PSWellSanctuary.h"
 
 #include "Algo/Reverse.h"
+#include "HAL/FileManager.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Components/SkyLightComponent.h"
+#include "Engine/DirectionalLight.h"
+#include "Engine/SkyLight.h"
+#include "Engine/World.h"
+#include "Factories/WorldFactory.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/StaticMesh.h"
 #include "Factories/MaterialFactoryNew.h"
@@ -506,7 +515,90 @@ namespace
 		return NewAsset;
 	}
 
+	// ===================================================== the level
+
+	// Content path of the level (plugin Content/Maps) and the tag / label of the scene actor. Change together with the docs.
+	const TCHAR* const kLevelPackage = TEXT("/ParametricScenes/Maps/L_WellSanctuary");
+	const TCHAR* const kSceneActorName = TEXT("PS_WellSanctuary");
+
 	// ===================================================== the maker
+	bool BuildLevelFile(const FString& File);
+
+	// Creates /ParametricScenes/Maps/L_WellSanctuary: an empty (non World Partition) level with minimal sky / light and one APSSceneActor
+	// (label and tag PS_WellSanctuary, at 0,0,0, parameters at the defaults; it builds the scene in OnConstruction). An existing level is
+	// kept untouched unless bForce (-ForceLevel), so manual edits are never lost. Returns false and logs on failure.
+	// Manually changeable: sun direction (SunRotation), SkyLight real-time capture, which sky actors exist (delete/add the spawn lines).
+	bool MakeLevel(bool bForce)
+	{
+		const FString File = FPackageName::LongPackageNameToFilename(kLevelPackage, FPackageName::GetMapPackageExtension());
+		// -ForceLevel: the old file is moved to .bak first; the .bak is deleted only after the new level is saved, and put back if anything fails.
+		const FString Backup = File + TEXT(".bak");
+		bool bHaveBackup = false;
+		if (IFileManager::Get().FileExists(*File))
+		{
+			if (!bForce) { UE_LOG(LogPSMakeAssets, Display, TEXT("level exists, kept: %s (use -ForceLevel to recreate)"), *File); return true; }
+			IFileManager::Get().Delete(*Backup, false, true, true);
+			if (IFileManager::Get().Move(*Backup, *File) == false) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot move %s to .bak"), *File); return false; }
+			bHaveBackup = true;
+		}
+		const bool bBuilt = BuildLevelFile(File);
+		if (bBuilt)
+		{
+			if (bHaveBackup) IFileManager::Get().Delete(*Backup, false, true, true);
+			return true;
+		}
+		// Failure: remove a partial new file and restore the old level.
+		IFileManager::Get().Delete(*File, false, true, true);
+		if (bHaveBackup && IFileManager::Get().Move(*File, *Backup)) UE_LOG(LogPSMakeAssets, Warning, TEXT("level build failed: the old level was restored from .bak"));
+		return false;
+	}
+
+	// Builds and saves the level into File (the actual work of MakeLevel). Returns false and logs on failure.
+	bool BuildLevelFile(const FString& File)
+	{
+		UPackage* Pkg = CreatePackage(kLevelPackage);
+		UWorldFactory* Factory = NewObject<UWorldFactory>();
+		Factory->WorldType = EWorldType::Inactive;
+		Factory->bInformEngineOfWorld = false;
+		Factory->bCreateWorldPartition = false;
+		Factory->bEnableWorldPartitionStreaming = false;
+		UWorld* World = Cast<UWorld>(Factory->FactoryCreateNew(UWorld::StaticClass(), Pkg, FName(TEXT("L_WellSanctuary")), RF_Public | RF_Standalone | RF_Transactional, nullptr, GWarn));
+		if (!World) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot create the world")); return false; }
+
+		// Sun (movable, atmosphere sun light), SkyLight with real-time capture, SkyAtmosphere. Nothing else: the scene brings its own lights.
+		const FRotator SunRotation(-45.0, 35.0, 0.0);
+		FActorSpawnParameters SP;
+		SP.ObjectFlags |= RF_Transactional;
+		ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector::ZeroVector, SunRotation, SP);
+		ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 500), FRotator::ZeroRotator, SP);
+		ASkyAtmosphere* Atmo = World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator, SP);
+		if (!Sun || !Sky || !Atmo) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot spawn sky / sun")); return false; }
+		Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+		Sun->SetActorLabel(TEXT("Sun"));
+		Sky->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+		Sky->GetLightComponent()->bRealTimeCapture = true;
+		Sky->SetActorLabel(TEXT("SkyLight"));
+		Atmo->SetActorLabel(TEXT("SkyAtmosphere"));
+
+		FActorSpawnParameters SceneSP = SP;
+		SceneSP.Name = kSceneActorName;
+		APSSceneActor* Scene = World->SpawnActor<APSSceneActor>(FVector::ZeroVector, FRotator::ZeroRotator, SceneSP);
+		if (!Scene) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot spawn APSSceneActor")); return false; }
+		Scene->SetActorLabel(kSceneActorName);
+		Scene->Tags.AddUnique(kSceneActorName);
+		Scene->Rebuild(); // already built in OnConstruction; explicit so the log shows the numbers
+		UE_LOG(LogPSMakeAssets, Display, TEXT("level: %d parts, %d buckets, %d lights, %d beams, ground %d, Rebuild %.2f ms"),
+			Scene->LastPartCount, Scene->LastBucketCount, Scene->LastLightCount, Scene->LastBeamCount, Scene->LastGroundCount, Scene->LastRebuildMs);
+
+		FSavePackageArgs Args;
+		Args.TopLevelFlags = RF_Public | RF_Standalone;
+		Args.SaveFlags = SAVE_NoError;
+		const bool bSaved = UPackage::SavePackage(Pkg, World, *File, Args);
+		if (!bSaved) { UE_LOG(LogPSMakeAssets, Error, TEXT("Failed to save %s"), *File); return false; }
+		UE_LOG(LogPSMakeAssets, Display, TEXT("level saved: %s"), *File);
+		return true;
+	}
+
 
 	class FPSAssetMaker
 	{
@@ -713,7 +805,7 @@ namespace
 		// ---- meshes
 
 		// Builds one mesh from the builder and saves it. Collision: Box / Sphere / None (simple shapes only, see the file header).
-		enum class ECollision { None, Box, Sphere };
+		enum class ECollision { None, Box, Sphere, Convex, Complex };
 		void MakeMesh(const FString& Name, FPSMeshBuilder& B, ECollision Collision, UMaterialInterface* Material, double ExtraCheck = 0.0)
 		{
 			B.Finish();
@@ -735,6 +827,19 @@ namespace
 			Body->RemoveSimpleCollision();
 			if (Collision == ECollision::Box) Body->AggGeom.BoxElems.Add(FKBoxElem(float(kUnit), float(kUnit), float(kUnit)));
 			if (Collision == ECollision::Sphere) Body->AggGeom.SphereElems.Add(FKSphereElem(float(kUnit * 0.5)));
+			// Cylinder: ONE simple convex hull (2 x kCylinderSegments vertices, axis along Y), cheap for the thousands of instances.
+			if (Collision == ECollision::Convex)
+			{
+				FKConvexElem Hull;
+				for (int32 J = 0; J < kCylinderSegments; J++)
+				{
+					const double Th = 2.0 * PI * J / kCylinderSegments;
+					for (const double Sy : { -0.5, 0.5 }) Hull.VertexData.Add(FVector(kUnit * 0.5 * FMath::Cos(Th), Sy * kUnit, kUnit * 0.5 * FMath::Sin(Th)));
+				}
+				Hull.UpdateElemBox();
+				Body->AggGeom.ConvexElems.Add(Hull);
+			}
+			if (Collision == ECollision::Complex) Body->CollisionTraceFlag = CTF_UseComplexAsSimple;
 			Body->InvalidatePhysicsData();
 			Body->CreatePhysicsMeshes();
 
@@ -751,21 +856,21 @@ namespace
 			UMaterialInterface* Mat = PlasticInstance ? PlasticInstance : Cast<UMaterialInterface>(BaseMaterial);
 			{ FPSMeshBuilder B; BuildCube(B); MakeMesh(TEXT("SM_PS_Cube"), B, ECollision::Box, Mat); }
 			{ FPSMeshBuilder B; BuildSphere(B); MakeMesh(TEXT("SM_PS_Sphere"), B, ECollision::Sphere, Mat); }
-			{ FPSMeshBuilder B; BuildCylinder(B); MakeMesh(TEXT("SM_PS_Cylinder"), B, ECollision::None, Mat); }
+			{ FPSMeshBuilder B; BuildCylinder(B); MakeMesh(TEXT("SM_PS_Cylinder"), B, ECollision::Convex, Mat); }
 			{
 				using namespace PSWell::Gate;
 				FPSMeshBuilder B;
 				const double AreaErr = BuildExtrusion(B, ArchBlockContour(), 0.0, GD);
-				MakeMesh(TEXT("SM_PS_ArchBlock"), B, ECollision::None, Mat, AreaErr);
+				MakeMesh(TEXT("SM_PS_ArchBlock"), B, ECollision::Complex, Mat, AreaErr);
 			}
 			{
 				using namespace PSWell::Gate;
 				FPSMeshBuilder B;
 				const double AreaErr = BuildExtrusion(B, TransomContour(), ZC - TransomBack, ZC - TransomBack + TransomDepth);
-				MakeMesh(TEXT("SM_PS_Transom"), B, ECollision::None, Mat, AreaErr);
+				MakeMesh(TEXT("SM_PS_Transom"), B, ECollision::Complex, Mat, AreaErr);
 			}
 			{ FPSMeshBuilder B; BuildBeamCone(B); MakeMesh(TEXT("SM_PS_BeamCone"), B, ECollision::None, BeamMaterial); }
-			{ FPSMeshBuilder B; BuildGroundRing(B); MakeMesh(TEXT("SM_PS_GroundRing"), B, ECollision::None, Mat); }
+			{ FPSMeshBuilder B; BuildGroundRing(B); MakeMesh(TEXT("SM_PS_GroundRing"), B, ECollision::Complex, Mat); }
 		}
 	};
 }
@@ -785,6 +890,7 @@ int32 UPSMakeAssetsCommandlet::Main(const FString& Params)
 	UE_LOG(LogPSMakeAssets, Display, TEXT("PSMakeAssets: start"));
 	FPSAssetMaker Maker;
 	Maker.Run();
+	if (!MakeLevel(FParse::Param(*Params, TEXT("ForceLevel")))) Maker.Errors++;
 	UE_LOG(LogPSMakeAssets, Display, TEXT("PSMakeAssets: done, errors = %d"), Maker.Errors);
 	return Maker.Errors == 0 ? 0 : 1;
 }

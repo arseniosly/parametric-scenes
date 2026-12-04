@@ -42,7 +42,7 @@ StaticMeshActor’ы (одна деталь = один актор). Маппин
 | `Folder` на группу (Floor, Walls, Gates…) | Корзины ISM с префиксом группы; при Bake — папка Outliner `ParametricScene/<Group>` |
 | `Part` block | инстанс `SM_PS_Cube` (единичный куб 100 см, пивот в центре) |
 | `Part` cylinder (ось = локальная X) | инстанс `SM_PS_Cylinder` (100 см, ось вдоль локальной Y UE, см. §3) |
-| `Part` ball / SpecialMesh Sphere (эллипсоид) | инстанс `SM_PS_Sphere` (диаметр 100 см), неравный масштаб = эллипсоид |
+| `Part` ball / SpecialMesh Sphere (эллипсоид) | инстанс `SM_PS_Sphere` (диаметр 100 см), неравный масштаб = эллипсоид. Отличие: коллизия эллипсоида в UE — сфера со масштабом, в Roblox — блок (SpecialMesh); для decor не важно |
 | template `arch-block`, `transom` (CSG Union) | `SM_PS_ArchBlock`, `SM_PS_Transom`, геометрия как в `apps/web/src/main.ts` (`archBlockGeometry`, `transomGeometry`), вершины уже в кадре ворот, масштаб 1 |
 | `Part.Color` (sRGB) | PerInstanceCustomData[0..2] = цвет в **линейном** пространстве (sRGB → linear в C++) |
 | `Enum.Material` (9 логических) | `MI_PS_<Material>` от `M_PS_Base`; `neon` → `M_PS_Neon` (unlit/emissive) |

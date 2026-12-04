@@ -278,6 +278,7 @@ void APSViewController::FlyTo(FName ViewId, double Dur)
 		}
 		EnterScripted(PC);
 		bScripted = true;
+		OnCameraMode.Broadcast(true);
 	}
 	FlyFrom = Cur;
 	FlyTarget = To;
@@ -310,6 +311,7 @@ void APSViewController::PlayerCamera()
 	PC->SetControlRotation(Rot);
 	PC->SetViewTargetWithBlend(FreePawn, 0.f);
 	UpdateFreeCameraFov(PC);
+	OnCameraMode.Broadcast(false);
 	UE_LOG(LogPSView, Display, TEXT("PSView: player camera at %s, vertical fov %.1f (horizontal fov is recomputed every tick from the viewport aspect)"), *T.GetLocation().ToString(), FreeCameraFov);
 }
 
@@ -320,6 +322,7 @@ void APSViewController::ResetParams()
 	const FPSParams D = PSDefaults(PSWell::GetSceneDef());
 	Scene->H = D.FindRef(TEXT("H")); Scene->D = D.FindRef(TEXT("D")); Scene->W = D.FindRef(TEXT("W"));
 	Scene->Rebuild();
+	OnParamsReset.Broadcast();
 	UE_LOG(LogPSView, Display, TEXT("PSView: reset H=%g D=%g W=%g"), Scene->H, Scene->D, Scene->W);
 }
 

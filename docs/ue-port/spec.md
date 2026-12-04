@@ -164,3 +164,31 @@ adapters/unreal/
   параллельно, но сборку запускает только тот, кто сейчас владеет редактором.
 - Ассеты создаёт commandlet `PSMakeAssets` (модуль ParametricScenesEditor) при закрытом редакторе: повторяемо, из тех же
   формул, что PSConvert. Через unreal-mcp Python редактора не исполняется (только песочница), поэтому не скрипт `.py`.
+
+## 7. Панель (T9) — принятые решения
+
+- **Класс и ассет.** `UPSPanelWidget` (`Public|Private/UI/PSPanelWidget.*`) строит дерево UMG целиком в C++ (`BuildUI`: SizeBox > Border > VerticalBox;
+  заголовок = `SceneDef.Title` капсом, строка «N parts · X ms[ · PREVIEW]», на параметр — подпись, значение, кнопки − / +, `UPSParamSlider`).
+  `WBP_PS_Panel` создаёт командлет `PSMakeAssets` (`FKismetEditorUtilities::CreateBlueprint` + `UWidgetBlueprint`, родитель `UPSPanelWidget`, модуль
+  Editor зависит от `UMGEditor`): это **пустой дочерний Blueprint**. Дерево не рисуется в дизайнере, зато цвета / ширина / `RebuildInterval` / `ButtonStepFactor`
+  меняются в Class Defaults, а при желании UI можно доделать руками. Существующий ассет только перекомпилируется. `APSPlayerController::PanelClass` грузит
+  `WBP_PS_Panel_C` по пути, при отсутствии берёт нативный класс (UI тот же).
+- **Значения.** Источник правды — сцена (`APSSceneActor::H/D/W`). Панель держит `Params`: клип в [min, max] -> `Constrain` сцены (W ≤ floor(2·(D/2 − 28.4)))
+  **сразу при правке** (образец режет при перестройке; итог тот же, слайдеры не ждут 0.12 с) -> обновляются ВСЕ слайдеры и подписи. Кнопки: `Step × 4` (`ButtonStepFactor`).
+  Слайдер: min/max/step из `ParamDef`, перетаскивание округляется до `Min + k·Step`. Во время превью правки пользователя игнорируются (как в образце); `SetParam`
+  из кода (твин превью T10) не блокируется.
+- **Троттлинг.** `FPSRebuildThrottle` (`UI/PSRebuildThrottle.h`): `dirty` + `lastBuild`, перестройка не чаще `RebuildInterval = PSPanel::DefaultRebuildInterval = 0.12 с`
+  (строго `>`, как в образце), первая правка после паузы строится на следующем кадре, правки внутри интервала не теряются: перестройка берёт ТЕКУЩИЕ значения
+  (leading + trailing). Время передаётся в `TickRebuild(Now)`, тест подставляет своё. Перестройка = `Scene->H/D/W = Params; Scene->Rebuild()`; внутри один вызов
+  делает `ClearInstances + AddInstances` по корзинам (сцена заменяется за один кадр, пустого кадра нет). X ms = `Scene->LastRebuildMs` (Constrain + Build + корзины + свет).
+- **R (Reset).** `APSViewController::ResetParams` после перестройки шлёт `OnParamsReset`; панель делает `SyncFromScene` (значения и слайдеры). Флаг PREVIEW — `Controller->bPreviewing`.
+- **Показ и ввод.** `APSPlayerController::BeginPlay` -> `ShowPanel` (`AddToPlayerScreen`, позиция 16,16). Режим `FInputModeGameAndUI` (без блокировки мыши, курсор виден): мышь на
+  слайдерах и клавиши 1/2/3/T/P/V/R работают одновременно. Слайдеры и кнопки **не фокусируемые** (`IsFocusable = false`), иначе после клика клавиши уходили бы в Slate.
+- **Конфликт со свободной камерой (P).** Мышь крутит камеру, поэтому при P (`OnCameraMode(false)`) курсор скрывается, режим `GameOnly`, панель остаётся видимой, но не принимает
+  клики (`HitTestInvisible`). Любой вид 1/2/3/T возвращает сценарную камеру, курсор и `GameAndUI` (`OnCameraMode(true)`).
+- **Тесты.** `ParametricScenes.Panel` (вне PIE): слайдеры/min/max/step, Constrain W (36 -> 33 при D = 90), троттлинг на подставленном времени
+  (1 немедленная + 1 отложенная на три правки, побеждает последнее значение), шаги кнопок, PREVIEW, R, текст статистики. Не проверено автоматически: клики мышью в PIE.
+- **Ассеты и повторные запуски.** `PSMakeAssets` пересоздаёт меши и материалы только если изменились исходники генератора (MD5 командлета, `PSConvert`,
+  `PSWellSanctuary` против `Content/ps_assets.stamp`) или файла нет; иначе повторный запуск не меняет бинарники. Ключи `make_assets.ps1`: `-ForceAssets` (всегда),
+  `-WriteStamp` (только записать подпись после правки, не меняющей ассеты). Уровень сохраняется только при реальном добавлении акторов; ошибка компиляции WBP (`BS_Error`) считается ошибкой.
+- **Эхо слайдера.** `USlider::SetValue` вызывает `OnValueChanged`; `RefreshWidgets` поднимает `bSyncing`, и `UserSetSlider` это эхо игнорирует (иначе программное значение снапилось бы и ставило dirty).

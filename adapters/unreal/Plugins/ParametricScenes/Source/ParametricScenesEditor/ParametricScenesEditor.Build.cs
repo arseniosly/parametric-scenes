@@ -13,13 +13,13 @@ public class ParametricScenesEditor : ModuleRules
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "UMG", "Slate", "SlateCore",
-			"UnrealEd", "ParametricScenesRuntime", "CinematicCamera"
+			"UnrealEd", "UMGEditor", "ParametricScenesRuntime", "CinematicCamera"
 		});
 
 		// Commandlet / tests only: mesh descriptions, asset registry, the material graph helpers.
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"MeshDescription", "StaticMeshDescription", "AssetRegistry", "MaterialEditor"
+			"MeshDescription", "StaticMeshDescription", "AssetRegistry", "MaterialEditor", "Projects"
 		});
 	}
 }

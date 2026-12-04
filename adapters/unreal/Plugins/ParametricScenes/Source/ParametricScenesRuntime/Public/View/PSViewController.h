@@ -19,6 +19,11 @@ class UInputAction;
 class UInputMappingContext;
 struct FInputActionValue;
 
+/** Broadcast after ResetParams (key R) has put H/D/W of the scene back to the defaults: the panel (T9) re-reads its sliders. */
+DECLARE_MULTICAST_DELEGATE(FPSOnParamsReset);
+/** Broadcast when the camera mode changes: true = scripted camera (cursor over the panel), false = free camera (key P: mouse looks around). */
+DECLARE_MULTICAST_DELEGATE_OneParam(FPSOnCameraMode, bool /*bScripted*/);
+
 /** Camera state in Roblox terms: the CFrame (studs, Y up) and the VERTICAL field of view in degrees. Mirrors `Shot` of main.client.ts. */
 struct PARAMETRICSCENESRUNTIME_API FPSShot
 {
@@ -90,6 +95,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionPlayer;
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionPreview;
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionReset;
+
+	// ---- events (the UI of task T9 listens)
+
+	/** Broadcast by ResetParams (key R) after the rebuild. */
+	FPSOnParamsReset OnParamsReset;
+	/** Broadcast when the camera switches between scripted (true) and free (false). */
+	FPSOnCameraMode OnCameraMode;
 
 	// ---- pure helpers (static: no world needed, used by the tests)
 

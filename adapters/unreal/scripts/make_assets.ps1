@@ -2,6 +2,8 @@
 # (Plugins/ParametricScenes/Source/ParametricScenesEditor/Private/Commandlets/PSMakeAssetsCommandlet.cpp).
 # The assets land in <plugin>/Content/Meshes and Content/Materials (the plugin folder is a junction into this repo).
 # -ForceLevel recreates the level L_WellSanctuary (by default an existing level is kept, so manual edits survive).
+# Meshes / materials are regenerated only when the generator sources changed (stamp Content/ps_assets.stamp): -ForceAssets regenerates always,
+# -WriteStamp only records the current signature (after an edit that does not change the assets).
 # Manually changeable: -Project (path of the .uproject) and -EditorCmd (UnrealEditor-Cmd.exe of the engine).
 # Rules:
 #   - The project's editor must be CLOSED (the commandlet writes the same files). If it is open the script says so,
@@ -11,7 +13,9 @@
 param(
 	[string]$Project = "D:\Unreal Projects\Parametric\ParametricScene\ParametricScene.uproject",
 	[string]$EditorCmd = "C:\Program Files\Epic Games\UE_5.8\Engine\Binaries\Win64\UnrealEditor-Cmd.exe",
-	[switch]$ForceLevel
+	[switch]$ForceLevel,
+	[switch]$ForceAssets,
+	[switch]$WriteStamp
 )
 
 if (-not (Test-Path -LiteralPath $Project -PathType Leaf)) { Write-Error "Project not found: $Project"; exit 1 }
@@ -31,7 +35,7 @@ New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
 $Log = Join-Path (Resolve-Path $LogDir).Path "PSMakeAssets.log"
 if (Test-Path -LiteralPath $Log) { Remove-Item -LiteralPath $Log -Force }
 
-$ExtraArgs = @(); if ($ForceLevel) { $ExtraArgs += "-ForceLevel" }
+$ExtraArgs = @(); if ($ForceLevel) { $ExtraArgs += "-ForceLevel" }; if ($ForceAssets) { $ExtraArgs += "-ForceAssets" }; if ($WriteStamp) { $ExtraArgs += "-WriteStamp" }
 & $EditorCmd $Project -run=PSMakeAssets -unattended -nopause -nosplash "-abslog=$Log" @ExtraArgs | Out-Host
 $EngineCode = $LASTEXITCODE
 

@@ -26,6 +26,14 @@
 #include "Adapter/PSSceneActor.h"
 #include "View/PSViewController.h"
 #include "View/PSGameMode.h"
+#include "UI/PSPanelWidget.h"
+#include "Interfaces/IPluginManager.h"
+#include "Misc/SecureHash.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "WidgetBlueprint.h"
+#include "Blueprint/WidgetBlueprintGeneratedClass.h"
+#include "Kismet2/KismetEditorUtilities.h"
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "EngineUtils.h"
@@ -564,6 +572,35 @@ namespace
 		return Errors;
 	}
 
+	// ===================================================== panel widget blueprint (task T9)
+
+	// Folder and name of the panel Widget Blueprint. Change together with APSPlayerController::PanelClass.
+	const TCHAR* const kUIDir = TEXT("/ParametricScenes/UI");
+	const TCHAR* const kPanelAssetName = TEXT("WBP_PS_Panel");
+
+	// Creates WBP_PS_Panel (Widget Blueprint, parent UPSPanelWidget) when missing and compiles + saves it. The UI tree is built in C++ (UPSPanelWidget::BuildUI),
+	// so the Blueprint is an empty child: it can be opened in the UMG designer and given another RebuildInterval / colours / width (class defaults).
+	// An existing asset is only recompiled (manual edits stay). Returns the number of errors.
+	int32 MakeWidgetAsset()
+	{
+		bool bCreated = false;
+		UWidgetBlueprint* BP = FindOrCreate<UWidgetBlueprint>(kUIDir, kPanelAssetName, bCreated, [](UPackage* Pkg, FName N, EObjectFlags F)
+		{
+			return Cast<UWidgetBlueprint>(FKismetEditorUtilities::CreateBlueprint(UPSPanelWidget::StaticClass(), Pkg, N, BPTYPE_Normal, UWidgetBlueprint::StaticClass(), UWidgetBlueprintGeneratedClass::StaticClass()));
+		});
+		if (!BP) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot create %s"), kPanelAssetName); return 1; }
+		BP->bCanCallInitializedWithoutPlayerContext = true;
+		FKismetEditorUtilities::CompileBlueprint(BP);
+		int32 Errors = 0;
+		if (BP->Status == BS_Error) { UE_LOG(LogPSMakeAssets, Error, TEXT("%s: compile failed (BS_Error)"), kPanelAssetName); Errors++; }
+		BP->MarkPackageDirty();
+		if (!SaveAsset(BP)) Errors++;
+		const bool bOkClass = BP->GeneratedClass && BP->GeneratedClass->IsChildOf(UPSPanelWidget::StaticClass());
+		if (!bOkClass) { UE_LOG(LogPSMakeAssets, Error, TEXT("%s: generated class is not a UPSPanelWidget"), kPanelAssetName); Errors++; }
+		UE_LOG(LogPSMakeAssets, Display, TEXT("widget: %s %s (parent %s)"), kPanelAssetName, bCreated ? TEXT("created") : TEXT("updated"), BP->ParentClass ? *BP->ParentClass->GetName() : TEXT("none"));
+		return Errors;
+	}
+
 	// Tag / label of the camera and the view controller in the level.
 	const TCHAR* const kCameraActorName = TEXT("PS_Camera");
 	const TCHAR* const kViewActorName = TEXT("PS_ViewController");
@@ -571,8 +608,8 @@ namespace
 	// Adds what task T8 needs to a level world, only what is missing (manual edits stay): the CineCamera PS_Camera (configured by
 	// APSViewController::ConfigureCineCamera: 36 x 20.25 sensor, constrained aspect, no DOF), the APSViewController PS_ViewController (linked to the scene,
 	// the camera and the input assets) and the World Settings GameMode override APSGameMode. Returns false and logs on failure.
-	// Manually changeable: the camera start position (spawn line), which game mode is used.
-	bool EnsureViewActors(UWorld* World)
+	// bOutChanged (optional) is set when anything was added or linked (the caller saves only then). Manually changeable: the camera start position (spawn line), which game mode is used.
+	bool EnsureViewActors(UWorld* World, bool* bOutChanged = nullptr)
 	{
 		FActorSpawnParameters SP;
 		SP.ObjectFlags |= RF_Transactional;
@@ -603,7 +640,8 @@ namespace
 			bSpawnedCtrl = true;
 		}
 		// Links are written only when the field is empty, so manual edits survive a second run (StartView, a re-linked camera, ...).
-		const auto Fill = [](auto& Field, auto* Value) { if (!Field) Field = Value; };
+		bool bChanged = bSpawnedCam || bSpawnedCtrl;
+		const auto Fill = [&bChanged](auto& Field, auto* Value) { if (!Field && Value) { Field = Value; bChanged = true; } };
 		Fill(Ctrl->Scene, Scene);
 		Fill(Ctrl->Camera, Cam);
 		Fill(Ctrl->MappingContext, GContext);
@@ -611,7 +649,8 @@ namespace
 		Fill(Ctrl->ActionPlayer, GActions[4]); Fill(Ctrl->ActionPreview, GActions[5]); Fill(Ctrl->ActionReset, GActions[6]);
 		AWorldSettings* WS = World->GetWorldSettings();
 		if (!WS) { UE_LOG(LogPSMakeAssets, Error, TEXT("no World Settings")); return false; }
-		if (!WS->DefaultGameMode) WS->DefaultGameMode = APSGameMode::StaticClass();
+		if (!WS->DefaultGameMode) { WS->DefaultGameMode = APSGameMode::StaticClass(); bChanged = true; }
+		if (bOutChanged) *bOutChanged = bChanged;
 		UE_LOG(LogPSMakeAssets, Display, TEXT("view actors: spawned camera=%d controller=%d (0 = already in the level, kept)"), bSpawnedCam ? 1 : 0, bSpawnedCtrl ? 1 : 0);
 		return true;
 	}
@@ -637,9 +676,11 @@ namespace
 		UWorld::InitializationValues IVS;
 		IVS.InitializeScenes(false).AllowAudioPlayback(false).RequiresHitProxies(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false).ShouldSimulatePhysics(false).EnableTraceCollision(false).SetTransactional(false).CreateFXSystem(false);
 		World->InitWorld(IVS);
-		const bool bOk = EnsureViewActors(World);
+		bool bChanged = false;
+		const bool bOk = EnsureViewActors(World, &bChanged);
 		bool bSaved = false;
-		if (bOk)
+		if (bOk && !bChanged) { UE_LOG(LogPSMakeAssets, Display, TEXT("level: nothing to add, not saved")); bSaved = true; }
+		else if (bOk)
 		{
 			const FString Backup = File + TEXT(".bak");
 			IFileManager::Get().Copy(*Backup, *File);
@@ -1008,6 +1049,35 @@ namespace
 	};
 }
 
+// Signature of everything the meshes and materials are generated from: MD5 over the commandlet source, PSConvert and PSWellSanctuary (headers + cpp)
+// of the plugin. Empty when a file cannot be read. Manually changeable: the list of files below (add every file whose edit changes the assets).
+static FString ComputeAssetSignature()
+{
+	TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("ParametricScenes"));
+	if (!Plugin.IsValid()) return FString();
+	const FString Src = Plugin->GetBaseDir() / TEXT("Source");
+	const TCHAR* const Files[] = {
+		TEXT("ParametricScenesEditor/Private/Commandlets/PSMakeAssetsCommandlet.cpp"),
+		TEXT("ParametricScenesRuntime/Public/Adapter/PSConvert.h"), TEXT("ParametricScenesRuntime/Private/Adapter/PSConvert.cpp"),
+		TEXT("ParametricScenesRuntime/Public/Scenes/PSWellSanctuary.h"), TEXT("ParametricScenesRuntime/Private/Scenes/PSWellSanctuary.cpp") };
+	FMD5 Md5;
+	for (const TCHAR* F : Files)
+	{
+		TArray<uint8> Bytes;
+		if (!FFileHelper::LoadFileToArray(Bytes, *(Src / F))) return FString();
+		Md5.Update(Bytes.GetData(), Bytes.Num());
+	}
+	uint8 Digest[16];
+	Md5.Final(Digest);
+	return BytesToHex(Digest, 16);
+}
+
+// Stamp file next to the assets: the signature of the generator the meshes / materials were made with.
+static FString AssetStampPath()
+{
+	return FPaths::ConvertRelativePathToFull(FPackageName::LongPackageNameToFilename(TEXT("/ParametricScenes/ps_assets.stamp"), TEXT("")));
+}
+
 // Constructor: the commandlet runs in the editor context (editor modules loaded, no client / server) and logs to the console. Nothing to tune.
 UPSMakeAssetsCommandlet::UPSMakeAssetsCommandlet()
 {
@@ -1017,13 +1087,32 @@ UPSMakeAssetsCommandlet::UPSMakeAssetsCommandlet()
 	LogToConsole = true;
 }
 
-// Runs the maker; every created/updated asset is saved. Returns 1 if any error was logged. Nothing to tune (see the constants at the top of the file).
+// Runs the maker. Meshes and materials are regenerated only when the generator changed (signature of ComputeAssetSignature differs from the stamp
+// Content/ps_assets.stamp, or an asset file is missing): re-saving them every run changes the binaries without any meaning. Switches:
+// -ForceAssets regenerates always, -WriteStamp only records the current signature (use after an edit that does not change the assets, e.g. comments),
+// -ForceLevel recreates the level. Returns 1 if any error was logged.
 int32 UPSMakeAssetsCommandlet::Main(const FString& Params)
 {
 	UE_LOG(LogPSMakeAssets, Display, TEXT("PSMakeAssets: start"));
 	FPSAssetMaker Maker;
-	Maker.Run();
+	const FString Sig = ComputeAssetSignature();
+	const FString Stamp = AssetStampPath();
+	FString Old;
+	FFileHelper::LoadFileToString(Old, *Stamp);
+	bool bAllThere = true;
+	for (const TCHAR* N : { TEXT("SM_PS_Cube"), TEXT("SM_PS_Sphere"), TEXT("SM_PS_Cylinder"), TEXT("SM_PS_ArchBlock"), TEXT("SM_PS_Transom"), TEXT("SM_PS_BeamCone"), TEXT("SM_PS_GroundRing") })
+		bAllThere &= IFileManager::Get().FileExists(*FPackageName::LongPackageNameToFilename(FString(TEXT("/ParametricScenes/Meshes/")) + N, FPackageName::GetAssetPackageExtension()));
+	const bool bForce = FParse::Param(*Params, TEXT("ForceAssets"));
+	const bool bUpToDate = !bForce && bAllThere && !Sig.IsEmpty() && Old.TrimStartAndEnd() == Sig;
+	if (FParse::Param(*Params, TEXT("WriteStamp"))) { FFileHelper::SaveStringToFile(Sig, *Stamp); UE_LOG(LogPSMakeAssets, Display, TEXT("stamp written: %s"), *Sig); }
+	else if (bUpToDate) { UE_LOG(LogPSMakeAssets, Display, TEXT("meshes / materials are up to date (stamp matches), not regenerated (-ForceAssets to force)")); }
+	else
+	{
+		Maker.Run();
+		if (Maker.Errors == 0 && !Sig.IsEmpty()) FFileHelper::SaveStringToFile(Sig, *Stamp);
+	}
 	Maker.Errors += MakeInputAssets();
+	Maker.Errors += MakeWidgetAsset();
 	if (!MakeLevel(FParse::Param(*Params, TEXT("ForceLevel")))) Maker.Errors++;
 	UE_LOG(LogPSMakeAssets, Display, TEXT("PSMakeAssets: done, errors = %d"), Maker.Errors);
 	return Maker.Errors == 0 ? 0 : 1;

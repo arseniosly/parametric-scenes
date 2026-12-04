@@ -50,7 +50,7 @@ StaticMeshActor’ы (одна деталь = один актор). Маппин
 | `CastShadow = !decor && max(size) > 2.5` | то же правило, порог 2.5 stud — отдельная корзина |
 | `SpotLight` на невидимом якоре | `USpotLightComponent`: Outer = angle/2, AttenuationRadius = range×28, Intensity = brightness×`KSpot` (по умолчанию `KLightSpotDefault`) |
 | `PointLight` | `UPointLightComponent`: AttenuationRadius = range×28, Intensity = brightness×`KLightPoint` |
-| `Beam` (FaceCamera, прозрачность 1→0.8→0.74→0.92) | `SM_PS_BeamCone` (усечённый конус) + `M_PS_Beam` (additive, unlit, затухание по длине теми же ключами) |
+| `Beam` (FaceCamera, прозрачность 1→0.8→0.74→0.92) | `SM_PS_BeamCone` (конус вдоль +X, длина 100 см, диаметр 100·0.3/0.92 у начала и 100 у конца: w0/w1 в сцене постоянно; актор: X = |to−from|·K/100, Y=Z = w1·K/100) + `M_PS_Beam` (additive, unlit, затухание по длине теми же ключами) |
 | `Terrain` кольцо травы | `SM_PS_GroundRing` (кольцо inner..outer, глубина 12). inner = max(R, 90)+T+2.5 всегда 97.5, outer = 258 → меняется только высота `y`: двигаем компонент, не перестраиваем |
 | `Workspace.CurrentCamera`, CameraType Scriptable | `ACineCameraActor` `PS_Camera`, им управляет `APSViewController` |
 | `CameraType.Custom` (клавиша P) | обычный пешка-наблюдатель (DefaultPawn), стартует с текущей позиции камеры |
@@ -81,8 +81,10 @@ X_ue = M·(−c2)   Y_ue = M·c0   Z_ue = M·c1
 **Цилиндр:** ось Roblox — локальная X → в UE локальная Y. `SM_PS_Cylinder` делается с осью вдоль Y
 (или к базовому мешу добавляется фиксированный поворот Z→Y — решает builder, итог проверяется тестом).
 Диаметр = `min(size.y, size.z)` по обеим радиальным осям, длина = `size.x`.
-**Шаблоны:** вершины из `archBlockGeometry/transomGeometry` переводятся той же `M·K`; так как det(M) = −1,
-**порядок обхода треугольников надо развернуть**, иначе нормали смотрят внутрь.
+**Шаблоны:** вершины из `archBlockGeometry/transomGeometry` переводятся той же `M·K`. Порядок обхода треугольников
+**не разворачивается** (`bFlipTriangleWinding = false`): передняя грань UE — та, у которой нормаль движка `(v2−v0)×(v1−v0)`
+смотрит наружу, а det(M) = −1 уже меняет ориентацию. Это измерено на `/Engine/BasicShapes/Cube` тестом `ParametricScenes.Assets`
+(первоначальное предположение «развернуть» давало нормали внутрь).
 **Свет:** направление `dir` → `M·dir`, `FRotationMatrix::MakeFromX`.
 **Камера:** `eye/target/up` переводятся `M·K`. Roblox `FieldOfView` — **вертикальный** угол. CineCamera:
 сенсор 16:9 (36 × 20.25 мм), `FocalLength = 20.25 / (2·tan(fov/2))` — вертикальный угол совпадает при любом окне, ЕСЛИ

@@ -30,10 +30,12 @@ namespace PSConvert
 	constexpr double SensorHeightMm = 20.25;
 
 	/**
-	 * When true, triangle winding of template meshes must be reversed after the vertices are converted with
-	 * ToUEMeshVertex, because det(M) = -1 turns outward CCW faces inward (used in T6).
+	 * Triangle order of template meshes after ToUEMeshVertex. FALSE = keep the three.js (counter-clockwise, outward) order.
+	 * Reason: UE front faces are the ones whose engine normal (v2-v0)x(v1-v0) points outward; the axis swap M has det = -1,
+	 * which changes handedness, so the same vertex order is front-facing in UE (measured on /Engine/BasicShapes/Cube by the
+	 * test ParametricScenes.Assets). Reversing the order (the earlier assumption of docs/ue-port/spec.md section 3) turns normals inward.
 	 */
-	constexpr bool bFlipTriangleWinding = true;
+	constexpr bool bFlipTriangleWinding = false;
 
 	/** Roblox point/position (studs) -> UE position (cm): (-z, x, y) * K. */
 	PARAMETRICSCENESRUNTIME_API FVector ToUE(const FVector& RbxPoint);
@@ -74,7 +76,7 @@ namespace PSConvert
 
 	/**
 	 * Vertex of a template mesh: Roblox part-local vertex (studs) -> UE mesh-local vertex (cm), M * v * K.
-	 * Because det(M) = -1 the triangle order of the template must be reversed (see bFlipTriangleWinding), else normals point inward.
+	 * The triangle order is kept (bFlipTriangleWinding = false): with det(M) = -1 the three.js order stays front-facing in UE.
 	 */
 	PARAMETRICSCENESRUNTIME_API FVector ToUEMeshVertex(const FVector& RbxLocal);
 
@@ -111,7 +113,8 @@ namespace PSConvert
 	/**
 	 * Roblox light -> UE light. Position = ToUE(pos); spot rotation = MakeFromX(ToUEDir(dir)); AttenuationRadius = range * K;
 	 * OuterConeAngle = angle / 2. Missing fields get the adapter.ts defaults: spot angle 45, spot range 60, point range 30
-	 * (range <= 0 counts as missing). Changeable: KSpot / KPoint (intensity per Brightness unit, calibrated by eye).
+	 * (range <= 0 counts as missing). A spot without Dir keeps zero rotation, i.e. it looks along Roblox -Z = UE +X
+	 * (ToUEDir(0,0,-1) = (1,0,0)). Changeable: KSpot / KPoint (intensity per Brightness unit, calibrated by eye).
 	 */
 	PARAMETRICSCENESRUNTIME_API FPSUELight ToUELight(const FPSLight& L, double KSpot = KLightSpotDefault, double KPoint = KLightPointDefault);
 

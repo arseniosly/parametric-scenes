@@ -40,6 +40,8 @@ namespace PSWell
 	{
 		constexpr double OpenW = PSWell::OpenW, Spring = PSWell::Spring, ArchR = PSWell::ArchR, Apex = PSWell::Apex;
 		constexpr double GateW = PSWell::GateW, GateH = PSWell::GateH, GD = PSWell::GD, ZC = PSWell::ZC, T = PSWell::T;
+		/** Transom (apps/web/src/main.ts transomGeometry): radius = ArchR - TransomInset, extrusion depth TransomDepth, starts TransomBack behind the door plane (z = ZC - TransomBack). Mesh asset constants only; Build does not use them. */
+		constexpr double TransomInset = 0.06, TransomDepth = 0.6, TransomBack = 0.3;
 	}
 
 	/** Slider limits (TS: `Limits`). */
@@ -48,6 +50,12 @@ namespace PSWell
 		constexpr double HMin = 36.0, HMax = 64.0;
 		constexpr double DMin = 90.0, DMax = 180.0;
 		constexpr double WMin = 12.0, WMax = 36.0;
+	}
+
+	/** Grass ring around the scene (see Build: Ground.Inner = max(R, DMax/2) + T + 2.5 = 97.5 for every legal D, Ground.Outer = DMax/2 + 168 = 258), depth of the SM_PS_GroundRing mesh (studs). Used by the asset commandlet and its test. */
+	namespace GroundRing
+	{
+		constexpr double Inner = Limits::DMax / 2.0 + T + 2.5, Outer = Limits::DMax / 2.0 + 168.0, Depth = 12.0;
 	}
 
 	/** Palette (TS: PALETTE built from HEX): style name -> sRGB colour + material. Built once, on first use. */

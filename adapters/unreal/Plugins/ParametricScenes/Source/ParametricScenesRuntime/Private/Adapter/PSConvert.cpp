@@ -86,7 +86,7 @@ namespace PSConvert
 		}
 	}
 
-	// Template vertex: Roblox part-local (studs) -> UE mesh-local (cm). Triangles must then be reversed (bFlipTriangleWinding).
+	// Template vertex: Roblox part-local (studs) -> UE mesh-local (cm). The triangle order is kept (bFlipTriangleWinding = false).
 	FVector ToUEMeshVertex(const FVector& V)
 	{
 		return ToUEDir(V) * K;

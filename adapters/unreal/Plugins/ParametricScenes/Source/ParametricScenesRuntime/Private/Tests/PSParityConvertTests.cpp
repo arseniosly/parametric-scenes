@@ -1,7 +1,10 @@
 // Tests of the Roblox -> Unreal conversion (Adapter/PSConvert.h), test ParametricScenes.Parity.Convert.
 // Scene: Well Sanctuary at default parameters (Constrain, then Build, like dump_expected.ts).
-// Checks: round trip FromUE(ToUE(x)) == x; the 8 box corners of a unit mesh transformed with the UE transform equal
-// M*K * (box corners of the part in Roblox); det of the UE rotation = +1; cameras of the 9 views; the spot direction.
+// Checks (seven blocks in RunTest): 1) round trip FromUE(ToUE(x)) == x and det of every UE rotation = +1;
+// 2) the 8 box corners of a unit mesh transformed with the UE transform equal M*K * (box corners of the part in Roblox);
+// 3) cameras of the 9 views (position, forward, focal length, axes); 4) spot light WarmSpot (direction, radius, cone, position);
+// 5) point light TealGlow (position, radius, intensity, colour, sRGB curve); 6) adapter.ts defaults for missing light fields
+// and the 0.05 stud size clamp; 7) template mesh vertices (M*K) and reversed triangle winding (normals point outward).
 #include "Misc/AutomationTest.h"
 #include "Adapter/PSConvert.h"
 #include "Scenes/PSWellSanctuary.h"
@@ -46,8 +49,9 @@ namespace
 		// Mesh box of the unit mesh: +-50 cm on every local axis.
 		const double H = PSConvert::kUnitMeshCm * 0.5;
 		// Roblox box: block/ball = size; cylinder = circumscribed box (length x along the axis, diameter min(y,z)).
-		FVector RbxSize = Size;
-		if (Shape == EPSShape::Cylinder) { const double D = FMath::Min(Size.Y, Size.Z); RbxSize = FVector(Size.X, D, D); }
+		// Size is clamped per axis to PSConvert::MinPartSize like ToUETransform / adapter.ts (the 0.05 stud floor).
+		FVector RbxSize(FMath::Max(Size.X, PSConvert::MinPartSize), FMath::Max(Size.Y, PSConvert::MinPartSize), FMath::Max(Size.Z, PSConvert::MinPartSize));
+		if (Shape == EPSShape::Cylinder) { const double D = FMath::Min(RbxSize.Y, RbxSize.Z); RbxSize = FVector(RbxSize.X, D, D); }
 		FVector Rbx[8];
 		RobloxCorners(Cf, RbxSize * 0.5, Rbx);
 		bool Used[8] = { false, false, false, false, false, false, false, false };
@@ -79,7 +83,8 @@ namespace
 	}
 }
 
-// ParametricScenes.Parity.Convert: round trip, 8 corners per shape, det = +1, 9 cameras, the spot direction.
+// ParametricScenes.Parity.Convert: runs all seven checks listed in the file header (round trip + det, 8 corners per shape,
+// 9 cameras, WarmSpot, TealGlow, light defaults + size clamp, template vertices and winding).
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPSParityConvertTest, "ParametricScenes.Parity.Convert",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -274,24 +279,24 @@ bool FPSParityConvertTest::RunTest(const FString& Parameters)
 				const FVector A = Pts[Ix[0]], B = Pts[Ix[1]], C = Pts[Ix[2]];
 				const FVector NRbx = FVector::CrossProduct(B - A, C - A).GetSafeNormal();
 				if (NRbx.IsNearlyZero()) continue;
-				// Reversed order (b and c swapped) after ToUEMeshVertex, as bFlipTriangleWinding demands.
+				// UE face normal of the KEPT order (a, b, c) is the engine formula (c-a)x(b-a); it must equal ToUEDir(Roblox normal) (bFlipTriangleWinding = false).
 				const FVector Ua = PSConvert::ToUEMeshVertex(A), Ub = PSConvert::ToUEMeshVertex(B), Uc = PSConvert::ToUEMeshVertex(C);
-				const FVector NFlip = FVector::CrossProduct(Uc - Ua, Ub - Ua).GetSafeNormal();
-				const FVector NKeep = FVector::CrossProduct(Ub - Ua, Uc - Ua).GetSafeNormal();
+				const FVector NKeptUe = FVector::CrossProduct(Uc - Ua, Ub - Ua).GetSafeNormal();
+				const FVector NGeom = FVector::CrossProduct(Ub - Ua, Uc - Ua).GetSafeNormal();
 				const FVector Want = PSConvert::ToUEDir(NRbx);
-				const double E = FVector::Dist(NFlip, Want);
+				const double E = FVector::Dist(NKeptUe, Want);
 				MaxN = FMath::Max(MaxN, E);
-				MinUnflippedDot = FMath::Min(MinUnflippedDot, FVector::DotProduct(NKeep, Want));
-				if (E > 1e-9 || FVector::DotProduct(NKeep, Want) > -1.0 + 1e-9) NBadNormals++;
+				MinUnflippedDot = FMath::Min(MinUnflippedDot, FVector::DotProduct(NGeom, Want));
+				if (E > 1e-9 || FVector::DotProduct(NGeom, Want) > -1.0 + 1e-9) NBadNormals++;
 				// In the world: rotate the mesh-local normal with the part rotation vs ToUEDir(Cf.Vec(normal)).
-				const FVector World = T.GetRotation().RotateVector(NFlip);
+				const FVector World = T.GetRotation().RotateVector(NKeptUe);
 				MaxN = FMath::Max(MaxN, FVector::Dist(World, PSConvert::ToUEDir(Cf.Vec(NRbx))));
 			}
 		}
-		TestEqual(TEXT("template triangles: normals wrong (flipped order must match, kept order must be opposite)"), NBadNormals, 0);
+		TestEqual(TEXT("template triangles: UE normals wrong (kept order must give ToUEDir(normal); the plain cross product must be the opposite)"), NBadNormals, 0);
 		TestTrue(*FString::Printf(TEXT("template vertices via mesh transform = ToUE(Cf.Point) (max err %.3g cm)"), MaxV), MaxV < kCornerTolCm);
 		TestTrue(*FString::Printf(TEXT("template world normals (max err %.3g)"), MaxN), MaxN < 1e-9);
-		AddInfo(FString::Printf(TEXT("Convert: %d template parts x %d points, max vertex error %.3g cm, max normal error %.3g, unflipped normal dot with expected min %.6f"),
+		AddInfo(FString::Printf(TEXT("Convert: %d template parts x %d points, max vertex error %.3g cm, max normal error %.3g, plain cross dot with expected min %.6f"),
 			Tpls.Num(), Pts.Num(), MaxV, MaxN, MinUnflippedDot));
 	}
 	return true;

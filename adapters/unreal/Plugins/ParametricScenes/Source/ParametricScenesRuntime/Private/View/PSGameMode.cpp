@@ -41,7 +41,7 @@ TSubclassOf<UPSPanelWidget> APSPlayerController::ResolvePanelClass() const
 	return UPSPanelWidget::StaticClass();
 }
 
-// Creates the panel (ResolvePanelClass), puts it at PanelPosition and switches to the interactive UI mode. Manually changeable: PanelClass, PanelPosition of the widget.
+// Creates the panel (ResolvePanelClass), puts it at PanelPosition and switches to the interactive UI mode; logs the class and viewport state (a check of packaged builds). Manually changeable: PanelClass, PanelPosition of the widget.
 UPSPanelWidget* APSPlayerController::ShowPanel()
 {
 	if (Panel && Panel->IsInViewport()) return Panel; // removed from the screen (RemoveFromParent): add it again below
@@ -53,6 +53,7 @@ UPSPanelWidget* APSPlayerController::ShowPanel()
 	Panel->SetAlignmentInViewport(FVector2D::ZeroVector);
 	Panel->SetPositionInViewport(Panel->PanelPosition, true);
 	SetUIInteractive(true);
+	UE_LOG(LogPSGame, Display, TEXT("PSPlayerController: panel shown, class=%s, inViewport=%d"), *GetNameSafe(Panel->GetClass()), Panel->IsInViewport() ? 1 : 0);
 	return Panel;
 }
 

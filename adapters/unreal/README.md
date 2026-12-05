@@ -149,3 +149,43 @@ Rebuilds (every 0.12 s while previewing) update the existing ISM buckets in plac
 Measured with `ps.Preview perf 20` (`-game`, 1280x720, 2720 instances): frame avg 9.4 -> 6.0 ms, max 55 -> 26 ms, frames over 33 ms 48 -> 0, rebuild avg 23.6 -> 11.6 ms; flight without rebuilds: 4.9 ms.
 The camera controller ticks before the player controller (tick prerequisite), so the camera never lags a frame behind.
 - **Support parts (not in Roblox).** The generator leaves free ends hanging: the two Hoist rods and the two inclined Walkway planks (see `docs/ue-port/parity.md`). `PSFixups` (`Adapter/PSFixups.h`) finds such beams by features (group, shape, wood material, size, tilt 20-76 degrees; an end farther than 0.01 stud from every other part), never by index, and appends short wooden parts of the same group: a bar to the post and a clamp plate on the beam for each rod, a tie beam to the wall and a foot plate for each plank (8 parts at the defaults). They are added after `Build`, before conversion, so ISM and Bake show the same parts, and the stats line / `LastPartCount` includes them (`LastFixupCount` is separate). `bAddFixups = false` gives exactly the Roblox scene. `Parity.*` only sees the generator. Test: `ParametricScenes.Fixups` (30 parameter sets: every end touches its support within 0.01 stud, no new coplanar faces, nothing in the court centre or the gate lanes); details: `docs/ue-port/spec.md` section 12.
+
+## Packaging (Win64 Development, verified)
+
+Project settings required in the UE project (`<project>\Config`, not in this repository):
+
+```ini
+; DefaultEngine.ini
+[/Script/EngineSettings.GameMapsSettings]
+GameDefaultMap=/ParametricScenes/Maps/L_WellSanctuary.L_WellSanctuary
+EditorStartupMap=/ParametricScenes/Maps/L_WellSanctuary.L_WellSanctuary
+GlobalDefaultGameMode=/Script/ParametricScenesRuntime.PSGameMode
+
+; DefaultGame.ini
+[/Script/UnrealEd.ProjectPackagingSettings]
+Build=IfProjectHasCode
+BuildConfiguration=PPBC_Development
++MapsToCook=(FilePath="/ParametricScenes/Maps/L_WellSanctuary")
++DirectoriesToAlwaysCook=(Path="/ParametricScenes")
+
+[/Script/Engine.AssetManagerSettings]
++PrimaryAssetTypesToScan=(PrimaryAssetType="GameFeatureData",AssetBaseClass="/Script/GameFeatures.GameFeatureData",bHasBlueprintClasses=False,bIsEditorOnly=False,Directories=((Path="/Game/Unused")),SpecificAssets=,Rules=(Priority=-1,ChunkId=-1,bApplyRecursively=True,CookRule=AlwaysCook))
+```
+
+The last block is needed: without it the cook reports "Asset Manager settings do not include an entry for assets of type GameFeatureData" (a game feature plugin of the editor toolsets) as an error and `BuildCookRun` fails with exit code 25.
+
+Command (editor closed):
+
+```powershell
+& "<UE 5.8>\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="<path>\ParametricScene.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -cook -stage -pak -archive -archivedirectory="<path>\Packaged" -utf8output -unattended -NoHotReloadFromIDE
+```
+
+Takes ~5.5 min the first time (compiles the Game and Editor targets, cooks, shader compile), ~1.7 min afterwards. Result: `<Packaged>\Windows\ParametricScene.exe` (about 1 GB in total, IoStore container).
+
+Check without screenshots:
+
+```powershell
+ParametricScene.exe -log -windowed -ResX=1280 -ResY=720 -abslog=game.log -ExecCmds="ps.Preview status,ps.Preview sim,ps.Preview status"
+```
+
+Expected in the log: `PSScene: parts=2728 (fixups 8) buckets=36 instances=2728 ... finiteBounds=1`, `PSPlayerController: panel shown, class=WBP_PS_Panel_C, inViewport=1`, `ps.Preview sim: 128.00 s ... loops closed=1`, and no `Failed to load` / `LoadErrors` lines. Close the game through its window (not by killing it).

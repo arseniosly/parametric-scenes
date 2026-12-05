@@ -349,7 +349,25 @@ void APSSceneActor::BeginPlay()
 	{
 		UE_LOG(LogPSScene, Display, TEXT("BeginPlay: no buckets yet (standalone / cooked game), building the scene"));
 		Rebuild();
+		LogRuntimeSummary();
 	}
+}
+
+// Writes one Display line that proves from a log (packaged game, no screenshots) that the scene is alive: parts, buckets, real ISM instance count, lights, beam,
+// ground and whether every bucket has finite bounds (no NaN). Called after the BeginPlay safety-net build. Nothing to tune; the line is a diagnostic only.
+void APSSceneActor::LogRuntimeSummary() const
+{
+	int32 Instances = 0;
+	bool bFinite = true;
+	for (const TPair<FString, TObjectPtr<UInstancedStaticMeshComponent>>& P : Buckets)
+	{
+		if (!IsValid(P.Value)) { bFinite = false; continue; }
+		Instances += P.Value->GetInstanceCount();
+		const FBoxSphereBounds B = P.Value->Bounds;
+		if (B.Origin.ContainsNaN() || !FMath::IsFinite(B.SphereRadius)) bFinite = false;
+	}
+	UE_LOG(LogPSScene, Display, TEXT("PSScene: parts=%d (fixups %d) buckets=%d instances=%d lights=%d beams=%d ground=%d finiteBounds=%d H=%g D=%g W=%g"),
+		LastPartCount, LastFixupCount, Buckets.Num(), Instances, LastLightCount, LastBeamCount, LastGroundCount, bFinite ? 1 : 0, H, D, W);
 }
 
 // Rebuild from the properties H, D, W: Constrain, write the constrained W back, then the full Rebuild(Params). Refused (warning) while bBaked. Nothing to tune.

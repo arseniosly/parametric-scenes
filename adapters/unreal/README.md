@@ -1,0 +1,133 @@
+# Unreal adapter (UE 5.8)
+
+A hand-made C++ port of the Well Sanctuary generator. `packages/core` and `packages/scene-well` are ported
+line by line: the same names, the same order of RNG calls, the same primitives. The scene is built at runtime
+and drawn with instanced meshes. The `packages/` sources stay the only source of truth. Coordinates are converted
+once, on output (`PSConvert`), so the generator code does not know about Unreal axes.
+
+Parity with the Roblox adapter is checked against `test/expected.json` (see `docs/ue-port/parity.md`).
+
+| File | What it does |
+| --- | --- |
+| `Plugins/ParametricScenes/ParametricScenes.uplugin` | Plugin descriptor: modules `ParametricScenesRuntime` and `ParametricScenesEditor`, depends on EnhancedInput |
+| `Source/ParametricScenesRuntime/Public\|Private/Core/` | `PSCFrame`, `PSRng`, `PSEmitter`, `PSScene` — port of `packages/core` |
+| `Source/ParametricScenesRuntime/Public\|Private/Scenes/` | `PSWellSanctuary` — port of `packages/scene-well` (build, views, preview, constrain) |
+| `Source/ParametricScenesRuntime/Public\|Private/Adapter/` | `PSConvert` (Roblox → UE), `APSSceneActor` (ISM buckets, lights, beam, ground ring) |
+| `Source/ParametricScenesRuntime/Public\|Private/View/` | `APSViewController` (views, fly, spin, free camera, preview, keys), `FPSPreviewPlayer`, `APSGameMode` |
+| `Source/ParametricScenesRuntime/Public\|Private/UI/` | `UPSPanelWidget` (title, stats, sliders, − / +), `FPSRebuildThrottle` |
+| `Source/ParametricScenesRuntime/Private/Tests/` | Runtime tests: `Parity.*`, `Actor`, `View`, `Preview`, `Panel` |
+| `Source/ParametricScenesEditor/Private/Commandlets/` | `PSMakeAssets` — meshes, materials, `WBP_PS_Panel`, the level |
+| `Source/ParametricScenesEditor/Private/Bake/` | Bake / Unbake: current scene → StaticMeshActors |
+| `Source/ParametricScenesEditor/Private/Tests/` | Editor tests: `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
+| `Plugins/ParametricScenes/Content/` | `SM_PS_*` meshes, `M_PS_*` / `MI_PS_*` materials, `WBP_PS_Panel`, `IA_PS_*` / `IMC_PS` inputs, `Maps/L_WellSanctuary`, `ps_assets.stamp` |
+| `scripts/link_plugin.ps1` | Junction `<UE project>\Plugins\ParametricScenes` → this folder |
+| `scripts/make_assets.ps1` | Runs the `PSMakeAssets` commandlet with the editor closed |
+| `test/dump_expected.ts` | Reference dump from the TypeScript core (Node 22.6+) |
+| `test/expected.json` | References: checksums, groups, RNG, views, preview script |
+
+## Setup
+
+1. Close the editor of the project.
+2. Link the plugin (junction, nothing is copied):
+   ```powershell
+   adapters/unreal/scripts/link_plugin.ps1 -ProjectDir "D:\Unreal Projects\Parametric\ParametricScene"
+   ```
+   If `Plugins\ParametricScenes` already exists, the script changes nothing: it reports "Already linked" (exit 0),
+   or warns and exits 1 if the folder or junction points elsewhere.
+3. Build the editor target (editor closed), after any change in C++:
+   ```bat
+   "<UE 5.8>\Engine\Build\BatchFiles\Build.bat" ParametricSceneEditor Win64 Development -Project="<path>\ParametricScene.uproject" -WaitMutex -NoHotReloadFromIDE
+   ```
+   `-Project` is required (project target). `-NoHotReloadFromIDE` keeps UBT from refusing to build when a leftover
+   editor process (e.g. a Project Browser window) still holds Live Coding; this is the command used for every build of the port.
+4. Create or refresh the assets (editor closed):
+   ```powershell
+   adapters/unreal/scripts/make_assets.ps1            # regenerates only if generator sources changed (ps_assets.stamp)
+   adapters/unreal/scripts/make_assets.ps1 -ForceLevel # also recreates L_WellSanctuary (default: an existing level is kept)
+   ```
+   `-ForceAssets` regenerates meshes and materials always; `-WriteStamp` only records the current signature after an
+   edit that does not change the assets. The exit code is 0 when the commandlet reports `errors = 0`; the log is
+   `Plugins/ParametricScenes/Saved/Logs/PSMakeAssets.log`.
+
+## Usage
+
+- Open `/ParametricScenes/Maps/L_WellSanctuary` and press Play (PIE). The level has `PS_WellSanctuary` (scene actor),
+  `PS_ViewController` and `PS_Camera` (CineCamera, 16:9 sensor).
+- Panel at (16, 16): title, stats line (`N parts · X ms`, `· PREVIEW` while previewing), sliders for H, D, W
+  and − / + buttons with step × 4. W is limited at once when D changes (`W ≤ floor(2·(D/2 − 28.4))`).
+- Keys: `1` overview, `2` eye, `3` banner, `T` top, `P` free camera (mouse look), `V` auto preview on / off, `R` reset.
+  While previewing, keys 1/2/3/T/P/R and panel edits are ignored; `V` always works.
+- Console (PIE for `ps.Preview`, editor world for `ps.Bake` / `ps.Unbake`):
+  - `ps.Preview [on|off|toggle|status|sim <seconds> [dt]]` — without arguments it works like `V`; `sim` runs the script
+    in virtual time and prints the steps (e.g. `ps.Preview sim` = 128 s, 1/60 s steps).
+  - `ps.Bake` / `ps.Unbake` — also available as buttons `Bake` / `Unbake` in the Details panel of the scene actor.
+- Bake replaces the procedural parts with StaticMeshActors in `ParametricScene/<Group>` (labels `<Group>_<NNNN>`),
+  lights / beam / ground in `ParametricScene/FX`. The scene actor is hidden and stops auto-rebuilding. One transaction (Ctrl+Z).
+  Unbake restores the ISM scene.
+
+## Coordinates
+
+Roblox: right-handed, Y up, stud. Unreal: left-handed, Z up, centimetre. One stud = `K = 28` cm.
+
+```
+UE.X = −Rbx.Z · 28      UE.Y = Rbx.X · 28      UE.Z = Rbx.Y · 28
+```
+
+Details (rotation columns, cylinder axis, template winding, camera sensor) are in `docs/ue-port/spec.md` §3.
+All conversion code is in `Adapter/PSConvert.h/.cpp`.
+
+## What can be tuned by hand
+
+Scene parameters and adapter settings are `UPROPERTY`. Numbers of the scene itself (`PSWellSanctuary`) are `constexpr`
+and changing them breaks parity.
+
+| Where (class) | Property (category) | Default | Meaning |
+| --- | --- | --- | --- |
+| `APSSceneActor` | `H`, `D`, `W` (PS\|Params) | 44 / 120 / 22 | Scene size, clamped to 36–64 / 90–180 / 12–36 |
+| `APSSceneActor` | `KSpot`, `KPoint` (PS\|Lights) | 5000 / 2000 | Light intensity (cd) per Roblox Brightness unit; calibrate by eye |
+| `APSSceneActor` | `bShowLights`, `bShowBeam`, `bShowGround` (PS\|Show) | true | Show / hide groups of extra actors |
+| `APSSceneActor` | `GroundColor`, `ShadowMinSize` (PS\|Show) | 106,127,63 / 2.5 | Ground colour; shadow threshold (studs) |
+| `APSSceneActor` | `bAutoRebuild` (PS\|Show) | true | Rebuild on property change |
+| `APSViewController` | `DefaultFlyDuration`, `StartView`, `StartFlyDuration` (PS\|View) | 1.0 / overview / 0.01 | Flight time and start view |
+| `APSViewController` | `FreeCameraFov`, `FreePawnClass`, `bTickInEditor` (PS\|View) | 70 / – / false | Free camera (P) |
+| `APSViewController` | `PreviewRoundStep`, `PreviewRebuildInterval`, `PreviewExitView` (PS\|Preview) | 1 / 0.12 s / overview | Rounding on exit, rebuild throttle, view after exit |
+| `UPSPanelWidget` | `RebuildInterval`, `ButtonStepFactor`, `PanelWidth`, `PanelPosition`, colours (PS\|Panel) | 0.12 s / 4 / 300 / (16,16) | Rebuild throttle, − / + step factor, layout |
+| `APSGameMode` | `PanelClass`, `bShowPanel` (PS\|Panel) | – / true | Panel class and visibility |
+
+`PSConvert::K`, `kUnitMeshCm`, sensor size (36 × 20.25 mm) are `constexpr`; changing them breaks parity and the asset bounds.
+
+## Tests
+
+14 automation tests (`ParametricScenes.*`):
+
+| Module | Tests |
+| --- | --- |
+| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel` |
+| Editor | `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
+
+Run with the editor open: Window → Developer Tools → Session Frontend → Automation, filter `ParametricScenes`, Run.
+The unreal-mcp `AutomationTestToolset` runs the same tests. `Assets` needs `make_assets.ps1` first.
+`BakeLevel` runs in the open `L_WellSanctuary` and is skipped with a warning if another level has unsaved changes.
+TODO: a command-line run (`UnrealEditor-Cmd ... -ExecCmds="Automation RunTests ParametricScenes"`) is not in the repo; verify before use.
+
+Reference dump (rewrites `test/expected.json`, Node 22.6+ required):
+
+```bash
+node --experimental-strip-types adapters/unreal/test/dump_expected.ts
+```
+
+The current `expected.json` was generated by running the same TypeScript logic as plain JS in a browser (`_source: browser-js`),
+because Node was not installed. The checksum lines match `adapters/roblox/README.md`.
+
+## Known limitations
+
+- **Letterbox.** The camera keeps a 16:9 sensor, so a window that is not 16:9 shows bars. Roblox widens the frame horizontally instead.
+- **Bake and non-uniform scale.** Bake works on a source with non-uniform scale, but writes a warning: one `FTransform` cannot hold the skew of a rotated part. Rotation and uniform scale are tested.
+- **Not checked in PIE.** Mouse clicks on the panel, the `V` key in PIE (only `ps.Preview sim` is verified), the colour of baked parts in the rendered view.
+- **Lights are not calibrated.** `KSpot` / `KPoint` are starting values.
+- **Collision.** An ellipsoid part is a scaled sphere in UE and a block (SpecialMesh) in Roblox. Only decor is affected.
+- **Preview.** `storm` and `strike` steps are skipped, as in the Roblox sample. Exit rounds values to step 1 (`PreviewRoundStep`), so D can become odd.
+- **Constrain timing.** W is limited at once when edited in the panel (Roblox limits it on rebuild). The result is the same.
+- **Level.** `ParametricScenes.ActorLevel` saves `L_WellSanctuary`. `make_assets.ps1 -ForceLevel` recreates it.
+- **Bake leftovers.** After Unbake, empty `ParametricScene/...` folders stay in the Outliner until the level is saved.
+- **Panel.** `WBP_PS_Panel` is an empty child Blueprint; the UI is built in C++ (`BuildUI`). It can be edited by hand in the Blueprint.

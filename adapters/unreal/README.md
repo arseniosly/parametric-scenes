@@ -102,11 +102,11 @@ and changing them breaks parity.
 
 ## Tests
 
-16 automation tests (`ParametricScenes.*`):
+20 automation tests (`ParametricScenes.*`):
 
 | Module | Tests |
 | --- | --- |
-| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail` |
+| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail`, `Ends`, `Touch` |
 | Editor | `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
 
 Run with the editor open: Window → Developer Tools → Session Frontend → Automation, filter `ParametricScenes`, Run.

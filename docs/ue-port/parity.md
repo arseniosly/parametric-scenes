@@ -120,13 +120,15 @@
 | `BeamTail` | `PSBeamTailTests.cpp` | Runtime |
 | `BakedGuard` | `PSBakedGuardTests.cpp` | Runtime |
 | `ZFight` | `PSZFightTests.cpp` | Runtime |
+| `Ends` | `PSTouchTests.cpp` | Runtime |
+| `Touch` | `PSTouchTests.cpp` | Runtime |
 | `Assets` | `ParametricScenesEditor/.../PSAssetsTests.cpp` | Editor |
 | `Bake`, `BakeLevel` | `ParametricScenesEditor/.../PSBakeTests.cpp` | Editor |
 | `ActorLevel` | `ParametricScenesEditor/.../PSLevelTests.cpp` | Editor |
 
 ## 12. Не проверено и TODO
 
-- Прогон тестов: 16 из 16 зелёные (после §10 spec.md, добавлен `ZFight`) (командная строка, без рендера); в открытом редакторе через MCP прогон не повторялся.
+- Прогон тестов: 20 из 20 зелёные (добавлены `ZFight`, `Ends`, `Touch`) (командная строка, без рендера); в открытом редакторе через MCP прогон не повторялся.
 - Node-прогон `dump_expected.ts` (сейчас эталон из браузерного JS).
 - Фактическая разница суммы (≤ 3.3e-7) записана только здесь, тест её не утверждает — лишь допуск 1e-3.
 - Клики мышью по панели в PIE; клавиша `V` в PIE (проверен только `ps.Preview sim`).
@@ -135,3 +137,11 @@
 - Командная строка `UnrealEditor-Cmd.exe <uproject> -ExecCmds="Automation RunTests ParametricScenes; Quit" -nullrhi` проверена (16 из 16); `ActorLevel` при этом пересохраняет `L_WellSanctuary`.
 - Cooked-сборка не делалась: страховка `BeginPlay` проверена тестом `BakedGuard`, а не упакованной игрой; отдельный запуск `-game` без cook строит сцену уже в `OnConstruction`.
 - Z-fighting (spec §10): мерцание исправлено числами (`ParametricScenes.ZFight`), глазами в PIE (overview / top, полоса леса за стеной) не проверено.
+
+## Висящие детали: концы и касания (`Ends`, `Touch`)
+
+Проверка «висит ли деталь в UE так же, как в Roblox» (D 90/120/180 и ещё два набора H/D/W). Концы длинной оси всех цилиндров и наклонных брусьев в UE совпадают с Roblox-концами × M·K с ошибкой 0.00000 см (допуск 1e-2); пар блоков/цилиндров с расстоянием ≤ 0.01 stud в Roblox, потерявших касание в UE, 0 (6878 / 8011 / 11021 пар); свободных концов только в UE нет.
+Два «висящих» объекта из PIE — особенность генератора, в Roblox они висят так же (D120 H44 W22):
+- Hoist, цилиндры #1615 / #1616 (`seg` woodDark r 0.3, z = ±0.8): нижний конец (−18.015, 10.836, ±0.8), ближайшая деталь в 1.25 stud; верхний (−12.785, 18.264, ±0.8), до перекладины 0.30 stud. До барабана (x = −8.5) не доходят.
+- Walkway, наклонные планки #1726 / #1727 (woodGrey, 6.8 × 0.35 × 1.2, поворот −1.05 рад): нижний конец у настила (58.096, 13.800, 13.747), верхний (54.803, 19.698, 12.968) — до стены 2.15 stud (#1727: 3.28), торчит в воздухе.
+Адаптер не менялся; тесты `Ends` / `Touch` охраняют конвертацию. В лог `Ends` пишутся концы наклонных деталей Hoist и Walkway и расстояние до ближайшей детали.

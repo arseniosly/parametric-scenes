@@ -10,6 +10,8 @@
 #include "GameFramework/Actor.h"
 #include "Core/PSCFrame.h"
 #include "Core/PSScene.h"
+#include "UI/PSRebuildThrottle.h"
+#include "View/PSPreview.h"
 #include "PSViewController.generated.h"
 
 class APSSceneActor;
@@ -21,6 +23,8 @@ struct FInputActionValue;
 
 /** Broadcast after ResetParams (key R) has put H/D/W of the scene back to the defaults: the panel (T9) re-reads its sliders. */
 DECLARE_MULTICAST_DELEGATE(FPSOnParamsReset);
+/** Broadcast after a rebuild made by the preview (and by its exit): H/D/W of the scene changed, the panel re-reads its sliders (SyncFromScene). */
+DECLARE_MULTICAST_DELEGATE(FPSOnParamsChanged);
 /** Broadcast when the camera mode changes: true = scripted camera (cursor over the panel), false = free camera (key P: mouse looks around). */
 DECLARE_MULTICAST_DELEGATE_OneParam(FPSOnCameraMode, bool /*bScripted*/);
 
@@ -34,7 +38,7 @@ struct PARAMETRICSCENESRUNTIME_API FPSShot
 /**
  * Views, smooth fly, spin and keys. Placed in L_WellSanctuary (label PS_ViewController); finds the APSSceneActor and the CineCamera
  * PS_Camera of its level (spawns the camera if missing). Ticks in the game; ticks in the editor only when bTickInEditor is on.
- * Input (Enhanced Input, IMC_PS) is bound in the game only: 1 overview, 2 eye, 3 banner, T top, P free camera, V preview (stub), R reset.
+ * Input (Enhanced Input, IMC_PS) is bound in the game only: 1 overview, 2 eye, 3 banner, T top, P free camera, V preview (T10), R reset.
  */
 UCLASS(BlueprintType, meta = (DisplayName = "PS View Controller"))
 class PARAMETRICSCENESRUNTIME_API APSViewController : public AActor
@@ -61,6 +65,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|View", meta = (ClampMin = "0.01"))
 	double DefaultFlyDuration = 1.0;
 
+	/** Rounding step of the parameters when the preview ends (main.client.ts: math.round = 1). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Preview", meta = (ClampMin = "0.01"))
+	double PreviewRoundStep = PSPreviewConst::ExitRoundStep;
+
+	/** Minimum time between two rebuilds during the preview, seconds (same 0.12 as the panel). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Preview", meta = (ClampMin = "0"))
+	double PreviewRebuildInterval = PSPanel::DefaultRebuildInterval;
+
+	/** View the camera flies to when the preview ends (main.client.ts: flyTo("overview")). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Preview")
+	FName PreviewExitView = TEXT("overview");
+
 	/** Vertical field of view of the free camera (key P), degrees (Roblox: camera.FieldOfView = 70). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|View", meta = (ClampMin = "5", ClampMax = "150"))
 	double FreeCameraFov = 70.0;
@@ -81,7 +97,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|View")
 	bool bTickInEditor = false;
 
-	/** Set by the preview of task T10 while it runs: keys 1/2/3/T/P/R are ignored then (V still works). Stub for now: nothing sets it. */
+	/** True while the auto preview (key V, task T10) runs: keys 1/2/3/T/P/R and the user edits of the panel are ignored then (V still works). Set by StartPreview / StopPreview. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "PS|View")
 	bool bPreviewing = false;
 
@@ -100,6 +116,8 @@ public:
 
 	/** Broadcast by ResetParams (key R) after the rebuild. */
 	FPSOnParamsReset OnParamsReset;
+	/** Broadcast after every rebuild made by the preview (tween steps and the exit): the panel syncs its sliders. */
+	FPSOnParamsChanged OnParamsChanged;
 	/** Broadcast when the camera switches between scripted (true) and free (false). */
 	FPSOnCameraMode OnCameraMode;
 
@@ -155,9 +173,48 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "PS")
 	void ResetParams();
 
-	/** Key V: stub of task T10 (only a log line). T10 turns the preview on / off here and sets bPreviewing. */
+	/** Key V: turns the auto preview on or off (StartPreview / StopPreview). Also the console command `ps.Preview`. */
 	UFUNCTION(BlueprintCallable, Category = "PS")
 	void TogglePreview();
+
+	/**
+	 * Preview on (main.client.ts togglePreview, previewing = true): H/D/W of the scene = the defaults, spin off, the script starts from step 0 (bPreviewing = true, the
+	 * keys and the panel edits are blocked). Does nothing when it already runs.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "PS")
+	void StartPreview();
+
+	/**
+	 * Preview off: tweens dropped, spin 0, every parameter rounded (PreviewRoundStep), the scene constrain applied, the rebuild asked from the throttle, the camera flies to
+	 * PreviewExitView, bPreviewing = false (the panel loses "PREVIEW"). Does nothing when it does not run.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "PS")
+	void StopPreview();
+
+	/**
+	 * One frame of the controller: the preview (script clock +Dt, flies / spin from the view steps, tween values -> the scene through the rebuild throttle), then Step(Dt) of
+	 * the camera. Tick calls it; the tests call it with exact dt and no waiting (the time is a parameter).
+	 */
+	void Update(double Dt);
+
+	/** Preview part of Update: the script and the throttled rebuild only (no camera step). */
+	void AdvancePreview(double Dt);
+
+	/** Number of rebuilds made by the preview and its exit (read only; the tests compare it with what the 0.12 s throttle allows). */
+	int32 GetPreviewRebuildCount() const { return PreviewRebuilds; }
+	/** The script player (read only; the tests read the log and the values). */
+	const FPSPreviewPlayer& GetPreviewPlayer() const { return Player; }
+	/** The script player for the tests / the console command (log switch, values). */
+	FPSPreviewPlayer& EditPreviewPlayer() { return Player; }
+	/**
+	 * 1 = every throttled preview step really rebuilds the scene (the game); N > 1 = only every N-th does, the others only apply constrain + write the values (used by `ps.Preview sim`
+	 * so that 128 s of virtual time do not mean hundreds of synchronous rebuilds). The throttle itself (0.12 s) and the count are the same.
+	 */
+	int32 PreviewRebuildStride = 1;
+	/** Number of throttled steps that really called Scene->Rebuild (equals GetPreviewRebuildCount while the stride is 1). */
+	int32 GetPreviewRealRebuildCount() const { return PreviewRealRebuilds; }
+	/** Clock of the rebuild throttle, seconds (sum of all Update dts). */
+	double GetClock() const { return Clock; }
 
 	/** Sets the spin speed, rad/s about the world Roblox Y (0 = none); the preview (T10) sets it from the view steps. */
 	void SetSpin(double RadPerSec) { Spin = RadPerSec; }
@@ -186,6 +243,7 @@ protected:
 	virtual bool ShouldTickIfViewportsOnly() const override { return bTickInEditor; }
 
 private:
+	friend class FPSPreviewTest; // the automation test reads FlyElapsed and calls the key handlers outside PIE
 	/** Current state (Roblox CFrame + vertical fov) = what the scripted camera shows. */
 	FPSShot Cur;
 	/** Fly in progress: start / end shots, elapsed and total seconds. */
@@ -197,9 +255,17 @@ private:
 	/** True while PS_Camera is the view (false in the free camera mode). */
 	bool bScripted = false;
 	bool bStarted = false;
+	/** Preview: the script player, the rebuild throttle, the clock of the throttle and the number of rebuilds. */
+	FPSPreviewPlayer Player;
+	FPSRebuildThrottle PreviewThrottle;
+	double Clock = 0.0;
+	int32 PreviewRebuilds = 0;
+	int32 PreviewRealRebuilds = 0;
 	/** Pawn spawned by PlayerCamera (destroyed when a fly starts). */
 	UPROPERTY(Transient) TObjectPtr<APawn> FreePawn;
 
+	/** The throttle step: when due, Player values -> scene H/D/W, Rebuild, the constrained W goes back to the player, OnParamsChanged. */
+	void TickPreviewRebuild();
 	/** Finds Scene / Camera in the level, spawns the camera if missing. */
 	void ResolveLinks();
 	/** Loads the input assets by path when the properties are empty, adds the mapping context and binds the actions (game, local player only). */

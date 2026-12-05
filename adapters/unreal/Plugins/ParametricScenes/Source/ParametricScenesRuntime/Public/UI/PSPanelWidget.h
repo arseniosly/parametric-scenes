@@ -131,7 +131,7 @@ public:
 	void SetLinks(APSSceneActor* InScene, APSViewController* InController);
 
 	/**
-	 * Sets a parameter from code (the tests, T10 preview tween): value -> clamp to [Min, Max] -> Constrain of the scene (W <= 2*(D/2 - 28.4)) ->
+	 * Sets a parameter from code (the tests, T10 does not use it: the preview tweens live in the controller): value -> clamp to [Min, Max] -> Constrain of the scene (W <= 2*(D/2 - 28.4)) ->
 	 * all sliders / labels refreshed -> the throttle is marked dirty. The rebuild itself happens in TickRebuild. Returns false for an unknown key.
 	 * Not blocked by the preview (the user paths StepParam / UserSetSlider are).
 	 */

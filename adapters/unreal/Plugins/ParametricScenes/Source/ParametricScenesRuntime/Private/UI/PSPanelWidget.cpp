@@ -229,6 +229,7 @@ void UPSPanelWidget::ResolveLinks()
 	{
 		Unbind();
 		Controller->OnParamsReset.AddUObject(this, &UPSPanelWidget::OnControllerReset);
+		Controller->OnParamsChanged.AddUObject(this, &UPSPanelWidget::OnControllerReset);
 		Controller->OnCameraMode.AddUObject(this, &UPSPanelWidget::OnCameraMode);
 	}
 }
@@ -242,6 +243,7 @@ void UPSPanelWidget::SetLinks(APSSceneActor* InScene, APSViewController* InContr
 	if (Controller)
 	{
 		Controller->OnParamsReset.AddUObject(this, &UPSPanelWidget::OnControllerReset);
+		Controller->OnParamsChanged.AddUObject(this, &UPSPanelWidget::OnControllerReset);
 		Controller->OnCameraMode.AddUObject(this, &UPSPanelWidget::OnCameraMode);
 	}
 	SyncFromScene();
@@ -253,6 +255,7 @@ void UPSPanelWidget::Unbind()
 	if (Controller)
 	{
 		Controller->OnParamsReset.RemoveAll(this);
+		Controller->OnParamsChanged.RemoveAll(this);
 		Controller->OnCameraMode.RemoveAll(this);
 	}
 }
@@ -306,6 +309,7 @@ void UPSPanelWidget::UserSetSlider(int32 Index, float SliderValue)
 bool UPSPanelWidget::TickRebuild(double Now)
 {
 	Throttle.MinInterval = RebuildInterval;
+	if (Controller && Controller->bPreviewing) { Throttle.bDirty = false; return false; } // the preview owns the scene: its rebuilds come from the controller (same 0.12 s throttle)
 	if (!Throttle.ShouldRebuild(Now)) return false;
 	if (!Scene) ResolveLinks();
 	if (!Scene)
@@ -336,7 +340,7 @@ void UPSPanelWidget::SyncFromScene()
 	RefreshStats();
 }
 
-// Key R reached the scene: the sliders follow.
+// Key R or a preview rebuild reached the scene: the sliders follow (OnParamsReset / OnParamsChanged).
 void UPSPanelWidget::OnControllerReset()
 {
 	SyncFromScene();

@@ -18,6 +18,9 @@
 #include "Camera/PlayerCameraManager.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
+#include "Engine/Engine.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogPSView, Log, All);
 
@@ -216,7 +219,7 @@ void APSViewController::Tick(float DeltaSeconds)
 	if (!bStarted) Start();
 	if (!bStarted) return;
 	if (!bScripted) UpdateFreeCameraFov(GetPC()); // the window can be resized: keep the vertical fov at FreeCameraFov
-	Step(DeltaSeconds);
+	Update(DeltaSeconds);
 }
 
 // Horizontal fov for the viewport aspect so that the VERTICAL fov is always FreeCameraFov (Roblox FieldOfView is vertical, UE's is horizontal).
@@ -326,10 +329,107 @@ void APSViewController::ResetParams()
 	UE_LOG(LogPSView, Display, TEXT("PSView: reset H=%g D=%g W=%g"), Scene->H, Scene->D, Scene->W);
 }
 
-// Stub of T10: only a log line, no preview logic yet.
+// Key V / console `ps.Preview`: on <-> off (main.client.ts togglePreview).
 void APSViewController::TogglePreview()
 {
-	UE_LOG(LogPSView, Display, TEXT("PSView: preview (V) is not implemented yet (task T10)"));
+	if (bPreviewing) StopPreview(); else StartPreview();
+}
+
+// Preview on: like togglePreview with previewing = true: tweens cleared, spin 0, H/D/W = defaults (also in the scene properties, so that the first fly's shotOf
+// sees the defaults, not the old slider values), the rebuild is asked from the throttle, the script starts at step 0. Manually changeable: nothing here
+// (the script is in PSWellSanctuary.cpp, the numbers in the PS|Preview properties).
+void APSViewController::StartPreview()
+{
+	if (bPreviewing) return;
+	if (!bStarted) Start();
+	if (!bStarted) { UE_LOG(LogPSView, Warning, TEXT("PSPreview: not started: the controller has no player yet (Start() waits for the player controller), try again")); return; }
+	const FPSSceneDef& Def = PSWell::GetSceneDef();
+	const FPSParams D = PSDefaults(Def);
+	bPreviewing = true;
+	Spin = 0.0;
+	if (Scene) { Scene->H = D.FindRef(TEXT("H")); Scene->D = D.FindRef(TEXT("D")); Scene->W = D.FindRef(TEXT("W")); }
+	Player.Begin(Def.Preview, D);
+	PreviewThrottle.MarkDirty();
+	UE_LOG(LogPSView, Display, TEXT("PSPreview: ON (%d steps, loop %.1f s, defaults H=%g D=%g W=%g)"), Def.Preview.Num(), FPSPreviewPlayer::LoopLength(Def.Preview),
+		D.FindRef(TEXT("H")), D.FindRef(TEXT("D")), D.FindRef(TEXT("W")));
+}
+
+// Preview off: previewToken++, tweens cleared, spin 0; every parameter = round(v) (step PreviewRoundStep), then the scene constrain (the sample constrains in rebuild(),
+// here the same Constrain runs at once so that the values are final); the values go to the scene properties and the rebuild is asked from the throttle (never more often
+// than every 0.12 s); the camera flies to PreviewExitView with the default duration (shotOf sees the rounded values). The panel loses "PREVIEW" at once (bPreviewing = false)
+// and follows the values with the rebuild (OnParamsChanged). Manually changeable: PreviewRoundStep, PreviewExitView.
+void APSViewController::StopPreview()
+{
+	if (!bPreviewing) return;
+	Player.Stop();
+	FPSParams Final = Player.P;
+	const double Step = FMath::Max(PreviewRoundStep, PSPreviewConst::MinRoundStep);
+	for (TPair<FString, double>& KV : Final) KV.Value = FMath::FloorToDouble(KV.Value / Step + 0.5) * Step; // floor(x + 0.5) = Luau math.round (halves go up)
+	const FPSSceneDef& Def = PSWell::GetSceneDef();
+	if (Def.Constrain) Def.Constrain(Final);
+	Player.P = Final;
+	bPreviewing = false;
+	Spin = 0.0;
+	if (Scene) { Scene->H = Final.FindRef(TEXT("H")); Scene->D = Final.FindRef(TEXT("D")); Scene->W = Final.FindRef(TEXT("W")); }
+	PreviewThrottle.MarkDirty();
+	FlyTo(PreviewExitView);
+	UE_LOG(LogPSView, Display, TEXT("PSPreview: OFF (rounded H=%g D=%g W=%g, flying to %s, %d rebuilds so far)"), Final.FindRef(TEXT("H")), Final.FindRef(TEXT("D")),
+		Final.FindRef(TEXT("W")), *PreviewExitView.ToString(), PreviewRebuilds);
+}
+
+// The throttle step: Now = Clock; when due (dirty and Now - last > interval) the player values go to the scene, Rebuild constrains and draws, the constrained W is written back
+// to the player (in the sample constrain(P) changes P in place), the panel is told. Without a scene the dirty flag is kept. Manually changeable: PreviewRebuildInterval.
+void APSViewController::TickPreviewRebuild()
+{
+	PreviewThrottle.MinInterval = PreviewRebuildInterval;
+	if (!PreviewThrottle.bDirty) return;
+	if (!Scene) return; // nothing to draw into: the value is not lost, the flag stays
+	if (!PreviewThrottle.ShouldRebuild(Clock)) return;
+	// While the preview runs the tween values are the source; after the exit the scene already holds the rounded values (StopPreview), a user edit made since then is kept.
+	if (bPreviewing) { Scene->H = Player.P.FindRef(TEXT("H")); Scene->D = Player.P.FindRef(TEXT("D")); Scene->W = Player.P.FindRef(TEXT("W")); }
+	const int32 Stride = FMath::Max(PreviewRebuildStride, 1);
+	if (PreviewRebuilds % Stride == 0)
+	{
+		Scene->Rebuild();
+		PreviewRealRebuilds++;
+	}
+	else // stride > 1 (sim): no heavy rebuild, but the same constrain and write-back as Rebuild does
+	{
+		FPSParams Tmp = Player.P;
+		if (const FPSSceneDef& Def = PSWell::GetSceneDef(); Def.Constrain) Def.Constrain(Tmp);
+		Scene->W = Tmp.FindRef(TEXT("W"));
+	}
+	Player.SetValue(TEXT("W"), Scene->W);
+	PreviewRebuilds++;
+	OnParamsChanged.Broadcast();
+}
+
+// Preview part of the frame: clock += dt; the script runs (view steps -> FlyTo + spin, with the fly already Lead seconds old; param tweens -> Player.P, dirty); the
+// throttled rebuild. Also runs after the exit (the last rebuild of the rounded values). Nothing to tune.
+void APSViewController::AdvancePreview(double Dt)
+{
+	Clock += FMath::Max(Dt, 0.0);
+	if (bPreviewing)
+	{
+		TArray<FPSPreviewAction> Actions;
+		Player.Advance(Dt, Actions);
+		for (const FPSPreviewAction& A : Actions)
+		{
+			FlyTo(FName(*A.View), A.Dur);
+			FlyElapsed = A.Lead - Dt; // Step(Dt) of the same Update adds the Dt back: the fly is Lead seconds old after this frame
+			Spin = A.Spin; // main.client.ts: spin = st.spin ?? 0
+			UE_LOG(LogPSView, Verbose, TEXT("PSPreview: step %d view %s dur %.2f spin %.3f at %.3f s (loop %d)"), A.StepIndex, *A.View, A.Dur, A.Spin, A.Time, Player.Loops);
+		}
+		if (Player.bDirty) { PreviewThrottle.MarkDirty(); Player.bDirty = false; }
+	}
+	TickPreviewRebuild();
+}
+
+// One frame: preview, then the camera step. Tick calls it. Nothing to tune.
+void APSViewController::Update(double Dt)
+{
+	AdvancePreview(Dt);
+	Step(Dt);
 }
 
 // The RenderStepped block: fly = ease + lerp / slerp + fov lerp (t = elapsed / dur, finished at t >= 1); else spin = Angles(0, spin*dt, 0) * cf.
@@ -360,7 +460,96 @@ void APSViewController::OnView3(const FInputActionValue&) { if (!bPreviewing) Fl
 void APSViewController::OnTop(const FInputActionValue&) { if (!bPreviewing) FlyTo(TEXT("top")); }
 // Key P (IA_PS_Player): free camera (PlayerCamera); ignored while the preview runs.
 void APSViewController::OnPlayer(const FInputActionValue&) { if (!bPreviewing) PlayerCamera(); }
-// Key V (IA_PS_Preview): the preview toggle (stub of T10); never blocked by bPreviewing, because V is what turns the preview off.
+// Key V (IA_PS_Preview): the preview toggle (TogglePreview); never blocked by bPreviewing, because V is what turns the preview off.
 void APSViewController::OnPreview(const FInputActionValue&) { TogglePreview(); }
 // Key R (IA_PS_Reset): H/D/W back to the defaults; ignored while the preview runs.
 void APSViewController::OnReset(const FInputActionValue&) { if (!bPreviewing) ResetParams(); }
+
+// ---------------------------------------------------------------- console command ps.Preview
+
+namespace
+{
+	// The first view controller of a game (PIE / game) world: the given world first, then every other game world. The editor world is skipped on purpose:
+	// the command changes H/D/W of the scene and would make the level dirty.
+	APSViewController* FindGameController(UWorld* Hint)
+	{
+		const auto InWorld = [](UWorld* W) -> APSViewController*
+		{
+			if (!W || !W->IsGameWorld()) return nullptr;
+			for (TActorIterator<APSViewController> It(W); It; ++It) return *It;
+			return nullptr;
+		};
+		if (APSViewController* C = InWorld(Hint)) return C;
+		if (GEngine)
+			for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+				if (APSViewController* C = InWorld(Ctx.World())) return C;
+		return nullptr;
+	}
+
+	// Numbers of `ps.Preview sim`. Manually changeable.
+	constexpr double kSimDefaultDt = 1.0 / 60.0;     // frame time of the simulation, seconds
+	constexpr double kSimMinDt = 1.0e-4;             // lower bound of the dt argument (a dt of 0 would never finish)
+	constexpr double kSimExtraSeconds = 1.0;         // default length = one loop + this (so that the loop closes and step 0 runs again)
+	constexpr int32 kSimRealRebuildEvery = 8;        // only every 8th throttled step really rebuilds the scene (see APSViewController::PreviewRebuildStride)
+	constexpr int32 kSimExitMinFrames = 10;          // frames after the exit at least (the throttled rebuild of the rounded values)
+	constexpr int32 kSimExitMaxFrames = 600;         // ... and at most (the fly to overview must end by then)
+	constexpr int32 kSimStepsPerLogLine = 20;        // the step list is printed in lines of this many entries (a log line is cut at about 1000 characters)
+
+	// ps.Preview sim <seconds> [dt]: runs the preview in virtual time (no waiting) and prints the result. Real rebuilds are limited by kSimRealRebuildEvery, the
+	// 0.12 s throttle and the number of throttled steps are unchanged. Also prints the measured wall time.
+	void RunSim(APSViewController* C, const TArray<FString>& Args)
+	{
+		const double Seconds = Args.Num() > 1 ? FCString::Atod(*Args[1]) : FPSPreviewPlayer::LoopLength(PSWell::GetSceneDef().Preview) + kSimExtraSeconds;
+		const double Dt = FMath::Max(Args.Num() > 2 ? FCString::Atod(*Args[2]) : kSimDefaultDt, kSimMinDt);
+		const double Wall0 = FPlatformTime::Seconds();
+		if (C->bPreviewing) C->StopPreview();
+		const int32 Steps0 = C->GetPreviewRebuildCount(), Real0 = C->GetPreviewRealRebuildCount();
+		C->PreviewRebuildStride = kSimRealRebuildEvery;
+		C->StartPreview();
+		if (!C->bPreviewing) { C->PreviewRebuildStride = 1; return; }
+		C->EditPreviewPlayer().bRecordLog = true;
+		int32 Frames = 0;
+		for (double T = 0.0; T < Seconds; T += Dt, Frames++) C->Update(Dt);
+		const FPSPreviewPlayer& P = C->GetPreviewPlayer();
+		UE_LOG(LogPSView, Display, TEXT("ps.Preview sim: %.2f s in %d frames (dt %.4f), %d steps run, loops closed=%d, throttled steps=%d (limit %d), real rebuilds=%d, H=%.3f D=%.3f W=%.3f"), Seconds, Frames, Dt,
+			P.Log.Num(), P.Loops, C->GetPreviewRebuildCount() - Steps0, FMath::FloorToInt(Seconds / C->PreviewRebuildInterval) + 1, C->GetPreviewRealRebuildCount() - Real0,
+			P.P.FindRef(TEXT("H")), P.P.FindRef(TEXT("D")), P.P.FindRef(TEXT("W")));
+		for (int32 I = 0; I < P.Log.Num(); I += kSimStepsPerLogLine)
+		{
+			FString Line;
+			for (int32 J = I; J < FMath::Min(I + kSimStepsPerLogLine, P.Log.Num()); J++) Line += FString::Printf(TEXT("%d@%.2f "), P.Log[J].StepIndex, P.Log[J].Time);
+			UE_LOG(LogPSView, Display, TEXT("ps.Preview sim steps (index@time) [%d..]: %s"), I, *Line);
+		}
+		C->EditPreviewPlayer().bRecordLog = false;
+		C->PreviewRebuildStride = 1; // the exit rebuild is a real one
+		C->StopPreview();
+		for (int32 I = 0; I < kSimExitMaxFrames && (I < kSimExitMinFrames || C->IsFlying()); I++) C->Update(Dt); // exit: the throttled rebuild and the fly to overview
+		UE_LOG(LogPSView, Display, TEXT("ps.Preview sim exit: previewing=%d H=%g D=%g W=%g scene H=%g D=%g W=%g spin=%g flying=%d; wall time %.2f s"), C->bPreviewing ? 1 : 0, P.P.FindRef(TEXT("H")), P.P.FindRef(TEXT("D")),
+			P.P.FindRef(TEXT("W")), C->Scene ? C->Scene->H : 0.0, C->Scene ? C->Scene->D : 0.0, C->Scene ? C->Scene->W : 0.0, C->GetSpin(), C->IsFlying() ? 1 : 0, FPlatformTime::Seconds() - Wall0);
+	}
+
+	// ps.Preview [on|off|toggle|status|sim <seconds> [dt]]. Without arguments = toggle (like the key V). `sim` runs the preview WITHOUT real waiting: it starts the preview, calls
+	// Update(dt) for <seconds> of script time (default dt = 1/60), stops it, runs the exit frames and prints the log (steps, tween values, rebuild count, exit values).
+	// Manually changeable: the default dt and the log density below.
+	void RunPreviewCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		APSViewController* C = FindGameController(World);
+		if (!C) { UE_LOG(LogPSView, Warning, TEXT("ps.Preview: no APSViewController in a game world (start PIE first)")); return; }
+		const FString Cmd = Args.Num() > 0 ? Args[0].ToLower() : TEXT("toggle");
+		if (Cmd == TEXT("on")) C->StartPreview();
+		else if (Cmd == TEXT("off")) C->StopPreview();
+		else if (Cmd == TEXT("toggle")) C->TogglePreview();
+		else if (Cmd == TEXT("status"))
+		{
+			const FPSPreviewPlayer& P = C->GetPreviewPlayer();
+			UE_LOG(LogPSView, Display, TEXT("ps.Preview: previewing=%d step=%d loops=%d script=%.2f s rebuilds=%d H=%.3f D=%.3f W=%.3f spin=%.3f"), C->bPreviewing ? 1 : 0, P.NextStep, P.Loops, P.Now,
+				C->GetPreviewRebuildCount(), P.P.FindRef(TEXT("H")), P.P.FindRef(TEXT("D")), P.P.FindRef(TEXT("W")), C->GetSpin());
+		}
+		else if (Cmd == TEXT("sim")) RunSim(C, Args);
+		else UE_LOG(LogPSView, Warning, TEXT("ps.Preview: unknown argument '%s' (on | off | toggle | status | sim <seconds> [dt])"), *Cmd);
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs GPSPreviewCommand(TEXT("ps.Preview"),
+		TEXT("Auto preview of the parametric scene (same as the key V). ps.Preview [on|off|toggle|status|sim <seconds> [dt]]; sim runs the script in virtual time and logs it. Game / PIE only."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunPreviewCommand));
+}

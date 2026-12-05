@@ -14,6 +14,31 @@ class UInstancedStaticMeshComponent;
 class UStaticMeshComponent;
 class ULightComponent;
 class UMaterialInstanceDynamic;
+class APSSceneActor;
+
+/** Command hook for the editor-only Bake / Unbake (bound by the ParametricScenesEditor module, so the runtime module never links editor code). */
+DECLARE_DELEGATE_OneParam(FPSSceneActorCommand, APSSceneActor*);
+
+/**
+ * How one primitive is drawn by the adapter: the single source of the rules shared by the ISM buckets (Rebuild) and the Bake actors.
+ * Filled by APSSceneActor::DescribePart. Nothing to tune here; the rules are the helpers in PSSceneActor.cpp (ShapeInfo, CastsShadow, MaterialName).
+ */
+struct PARAMETRICSCENESRUNTIME_API FPSPartSpec
+{
+	/** Bucket (ISM component) name ISM_<Group>_<Shape>_<Material>[_Decor][_NoShadow]. */
+	FString BucketName;
+	/** Mesh asset (SM_PS_Cube / Cylinder / Sphere / ArchBlock / Transom) and material asset (MI_PS_<Material>). */
+	FString MeshName;
+	FString MaterialName;
+	/** Decor part: no collision, no shadow. */
+	bool bDecor = false;
+	/** Casts a shadow: !decor && max(size) > ShadowMin. */
+	bool bCastShadow = false;
+	/** Blocks (BlockAll, QueryAndPhysics): every part except decor. */
+	bool bCollision = true;
+	/** Linear RGB (sRGB -> linear): PerInstanceCustomData of the ISM, CustomPrimitiveData[0..2] of a baked actor. */
+	FLinearColor Color = FLinearColor::White;
+};
 
 /**
  * Well Sanctuary in the level. Tag/label "PS_WellSanctuary" is set by whoever places it (level L_WellSanctuary).
@@ -133,6 +158,35 @@ public:
 	 */
 	void Rebuild(const FPSParams& Params);
 
+	// ---- Bake (editor only; the work is done by the ParametricScenesEditor module, see Bake/PSBake.h)
+
+	/** Replaces the scene by StaticMeshActors (one per part) + light / beam / ground actors; this actor is hidden and stops auto-rebuilding. Details-panel button; console: ps.Bake. */
+	UFUNCTION(CallInEditor, Category = "PS|Bake")
+	void Bake();
+
+	/** Removes the baked actors of this scene and brings the scene actor back (visible, collision, auto-rebuild as before). Console: ps.Unbake. */
+	UFUNCTION(CallInEditor, Category = "PS|Bake")
+	void Unbake();
+
+	/** Hooks bound by the editor module at startup (Bake / Unbake only log a warning while unbound, e.g. in a packaged game). */
+	static FPSSceneActorCommand& BakeHook();
+	static FPSSceneActorCommand& UnbakeHook();
+
+	/** True after Bake: the actor is hidden and does not rebuild in OnConstruction. Set / cleared by the editor module. */
+	UPROPERTY(VisibleAnywhere, Category = "PS|Bake")
+	bool bBaked = false;
+
+	/** CustomPrimitiveData index of the colour of a baked actor (vector parameter BakeColor of M_PS_Base / M_PS_Neon). One constant for the commandlet, Bake and the tests. */
+	static constexpr int32 BakeColorPrimitiveIndex = 0;
+
+	/** Collision flag of the actor before Bake (bActorEnableCollision), restored by Unbake. */
+	UPROPERTY(VisibleAnywhere, AdvancedDisplay, Category = "PS|Bake")
+	bool bActorCollisionBeforeBake = true;
+
+	/** bAutoRebuild before Bake, restored by Unbake. */
+	UPROPERTY(VisibleAnywhere, AdvancedDisplay, Category = "PS|Bake")
+	bool bAutoRebuildBeforeBake = true;
+
 	/** All instances of all buckets (sum of GetInstanceCount). */
 	int32 GetInstanceCount() const;
 
@@ -143,6 +197,9 @@ public:
 	const TArray<TObjectPtr<ULightComponent>>& GetLights() const { return LightComps; }
 	const TArray<TObjectPtr<UStaticMeshComponent>>& GetBeams() const { return BeamComps; }
 	UInstancedStaticMeshComponent* GetGround() const { return GroundComp; }
+
+	/** Rules of drawing one primitive (mesh, material, shadow, collision, linear colour); same function for the buckets and Bake. ShadowMin = shadow threshold, studs. */
+	static FPSPartSpec DescribePart(const FPSPrimitive& Prim, double ShadowMin = DefaultShadowMinSize);
 
 	/** Component name of the bucket a primitive goes to: ISM_<Group>_<Shape>_<Material>[_Decor][_NoShadow] (shadow rule: !decor && max(size) > 2.5). */
 	static FString BucketName(const FPSPrimitive& Prim, double ShadowMin = DefaultShadowMinSize);

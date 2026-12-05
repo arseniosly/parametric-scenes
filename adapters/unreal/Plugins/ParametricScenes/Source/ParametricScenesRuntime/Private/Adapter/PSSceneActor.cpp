@@ -148,6 +148,40 @@ FString APSSceneActor::BucketName(const FPSPrimitive& Prim, double ShadowMin)
 		Prim.bDecor ? TEXT("_Decor") : TEXT(""), CastsShadow(Prim, ShadowMin) ? TEXT("") : TEXT("_NoShadow"));
 }
 
+// Rules of one primitive for the buckets and for Bake (mesh, material, decor, shadow, collision, linear colour). Manually changeable: the shadow threshold
+// (argument, ShadowMinSize of the actor), the helpers above (shape -> mesh, material names).
+FPSPartSpec APSSceneActor::DescribePart(const FPSPrimitive& Prim, double ShadowMin)
+{
+	FPSPartSpec S;
+	FString Shape;
+	ShapeInfo(Prim, Shape, S.MeshName);
+	S.BucketName = BucketName(Prim, ShadowMin);
+	S.MaterialName = TEXT("MI_PS_") + MaterialName(Prim.Material);
+	S.bDecor = Prim.bDecor;
+	S.bCastShadow = CastsShadow(Prim, ShadowMin);
+	S.bCollision = !Prim.bDecor;
+	S.Color = FLinearColor((float)PSConvert::SRGBToLinear(Prim.Color.X), (float)PSConvert::SRGBToLinear(Prim.Color.Y), (float)PSConvert::SRGBToLinear(Prim.Color.Z), 1.0f);
+	return S;
+}
+
+// Static hooks for the editor commands (see the header). Nothing to tune.
+FPSSceneActorCommand& APSSceneActor::BakeHook() { static FPSSceneActorCommand H; return H; }
+FPSSceneActorCommand& APSSceneActor::UnbakeHook() { static FPSSceneActorCommand H; return H; }
+
+// Details-panel button: runs the editor module's Bake on this actor. Nothing to tune.
+void APSSceneActor::Bake()
+{
+	if (BakeHook().IsBound()) BakeHook().Execute(this);
+	else UE_LOG(LogPSScene, Warning, TEXT("Bake is available only in the editor (ParametricScenesEditor module not loaded)"));
+}
+
+// Details-panel button: runs the editor module's Unbake on this actor. Nothing to tune.
+void APSSceneActor::Unbake()
+{
+	if (UnbakeHook().IsBound()) UnbakeHook().Execute(this);
+	else UE_LOG(LogPSScene, Warning, TEXT("Unbake is available only in the editor (ParametricScenesEditor module not loaded)"));
+}
+
 // Sum of instances over all buckets. Nothing to tune.
 int32 APSSceneActor::GetInstanceCount() const
 {
@@ -168,7 +202,12 @@ FString APSSceneActor::MakeKey() const
 void APSSceneActor::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
-	if (!bAutoRebuild || IsTemplate() || !GetWorld()) return;
+	if (IsTemplate() || !GetWorld()) return;
+#if WITH_EDITOR
+	// After a level reload a baked source must stay hidden in the editor too (bHidden and the collision flag are saved, the editor-hidden flag is not).
+	if (bBaked) { SetIsTemporarilyHiddenInEditor(true); return; }
+#endif
+	if (!bAutoRebuild) return;
 
 	bool bAlive = Buckets.Num() > 0 && LastKey == MakeKey();
 	for (const TPair<FString, TObjectPtr<UInstancedStaticMeshComponent>>& P : Buckets)
@@ -213,10 +252,9 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	KeyToBucket.Reserve(64);
 	for (const FPSPrimitive& Prim : Out.Prims)
 	{
-		const bool bShadow = CastsShadow(Prim, ShadowMinSize);
+		const FPSPartSpec Spec = DescribePart(Prim, ShadowMinSize); // the same rules as Bake (one source of truth)
+		const bool bShadow = Spec.bCastShadow;
 		int32 ShapeCode = kShapeBlock;
-		FString ShapeName, MeshName;
-		ShapeInfo(Prim, ShapeName, MeshName);
 		if (Prim.Shape == EPSShape::Cylinder) ShapeCode = kShapeCylinder;
 		else if (Prim.Shape == EPSShape::Ball) ShapeCode = kShapeBall;
 		else if (Prim.Shape == EPSShape::Template) ShapeCode = kTemplateBase + TemplateIds.FindOrAdd(Prim.Template, TemplateIds.Num());
@@ -227,19 +265,18 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 		if (!Found)
 		{
 			FBucketData B;
-			const FString MatName = MaterialName(Prim.Material);
-			B.Name = BucketName(Prim, ShadowMinSize);
-			B.MeshName = MeshName;
-			B.MatName = TEXT("MI_PS_") + MatName; // neon -> MI_PS_Neon (made from M_PS_Neon by the commandlet)
-			B.bDecor = Prim.bDecor;
+			B.Name = Spec.BucketName;
+			B.MeshName = Spec.MeshName;
+			B.MatName = Spec.MaterialName; // neon -> MI_PS_Neon (made from M_PS_Neon by the commandlet)
+			B.bDecor = Spec.bDecor;
 			B.bShadow = bShadow;
 			Found = &KeyToBucket.Add(Key, Data.Add(MoveTemp(B)));
 		}
 		FBucketData& B = Data[*Found];
 		B.Transforms.Add(PSConvert::ToUETransform(Prim));
-		B.Colors.Add((float)PSConvert::SRGBToLinear(Prim.Color.X));
-		B.Colors.Add((float)PSConvert::SRGBToLinear(Prim.Color.Y));
-		B.Colors.Add((float)PSConvert::SRGBToLinear(Prim.Color.Z));
+		B.Colors.Add(Spec.Color.R);
+		B.Colors.Add(Spec.Color.G);
+		B.Colors.Add(Spec.Color.B);
 	}
 
 	// ---- 3. components: reuse (same name = same key), create the missing, destroy the obsolete

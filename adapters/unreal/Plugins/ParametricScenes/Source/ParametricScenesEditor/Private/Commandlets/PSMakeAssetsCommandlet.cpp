@@ -833,12 +833,18 @@ namespace
 			return S;
 		}
 
-		// Instance colour node: the 3 floats of PerInstanceCustomData starting at index 0 (RGB, linear).
+		// Instance colour node: PerInstanceCustomData[0..2] (RGB, linear). Without instance data (a StaticMeshActor made by Bake) the node returns its default input = vector parameter BakeColor read from CustomPrimitiveData[0..3] (SetDefaultCustomPrimitiveDataVector4), so one material serves the ISM buckets and the baked actors. Changeable: kDefaultBaseColor, APSSceneActor::BakeColorPrimitiveIndex.
 		UMaterialExpressionPerInstanceCustomData3Vector* InstanceColor(UMaterial* M, int32 X, int32 Y)
 		{
+			UMaterialExpressionVectorParameter* Bake = Node<UMaterialExpressionVectorParameter>(M, X - 250, Y + 120);
+			Bake->ParameterName = TEXT("BakeColor");
+			Bake->DefaultValue = kDefaultBaseColor;
+			Bake->bUseCustomPrimitiveData = true;
+			Bake->PrimitiveDataIndex = (uint8)APSSceneActor::BakeColorPrimitiveIndex;
 			UMaterialExpressionPerInstanceCustomData3Vector* C = Node<UMaterialExpressionPerInstanceCustomData3Vector>(M, X, Y);
 			C->DataIndex = 0;
 			C->ConstDefaultValue = kDefaultBaseColor;
+			C->DefaultValue.Connect(0, Bake);
 			return C;
 		}
 

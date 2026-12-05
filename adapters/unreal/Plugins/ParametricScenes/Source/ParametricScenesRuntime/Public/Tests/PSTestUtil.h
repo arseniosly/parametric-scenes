@@ -13,10 +13,10 @@ namespace PSTest
 	 * <real plugin dir>/../../test/expected.json. The plugin folder is a junction into the repo, so the
 	 * real path is resolved with the OS (a textual "../.." would climb out of the UE project instead).
 	 */
-	FString FindExpectedJsonPath();
+	PARAMETRICSCENESRUNTIME_API FString FindExpectedJsonPath();
 
 	/** Loads and parses expected.json; returns null (and logs why) on failure. */
-	TSharedPtr<FJsonObject> LoadExpectedJson();
+	PARAMETRICSCENESRUNTIME_API TSharedPtr<FJsonObject> LoadExpectedJson();
 }
 
 #endif // WITH_DEV_AUTOMATION_TESTS

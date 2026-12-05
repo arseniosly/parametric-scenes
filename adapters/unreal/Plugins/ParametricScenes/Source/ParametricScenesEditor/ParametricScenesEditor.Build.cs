@@ -2,7 +2,7 @@ using UnrealBuildTool;
 
 // Build rules of the editor-only module: the PSMakeAssets commandlet (meshes, materials, the Enhanced Input assets IA_PS_* / IMC_PS, the level L_WellSanctuary
 // and AugmentLevel, which adds the T8 actors PS_Camera / PS_ViewController and the GameMode override to an existing level without touching manual edits),
-// the asset / level tests, later Bake. CinematicCamera is needed for ACineCameraActor, EnhancedInput for the input assets.
+// the asset / level tests and Bake (Bake/PSBake.*, console ps.Bake). CinematicCamera is needed for ACineCameraActor, EnhancedInput for the input assets.
 public class ParametricScenesEditor : ModuleRules
 {
 	// Sets up dependencies. Manually changeable: the module list below.
@@ -19,7 +19,7 @@ public class ParametricScenesEditor : ModuleRules
 		// Commandlet / tests only: mesh descriptions, asset registry, the material graph helpers.
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"MeshDescription", "StaticMeshDescription", "AssetRegistry", "MaterialEditor", "Projects"
+			"MeshDescription", "StaticMeshDescription", "AssetRegistry", "MaterialEditor", "Projects", "Json"
 		});
 	}
 }

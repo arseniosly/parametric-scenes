@@ -88,7 +88,9 @@ and changing them breaks parity.
 | `APSSceneActor` | `KSpot`, `KPoint` (PS\|Lights) | 5000 / 2000 | Light intensity (cd) per Roblox Brightness unit; calibrate by eye |
 | `APSSceneActor` | `bShowLights`, `bShowBeam`, `bShowGround` (PS\|Show) | true | Show / hide groups of extra actors |
 | `APSSceneActor` | `GroundColor`, `ShadowMinSize` (PS\|Show) | 106,127,63 / 2.5 | Ground colour; shadow threshold (studs) |
-| `APSSceneActor` | `bAutoRebuild` (PS\|Show) | true | Rebuild on property change |
+| `APSSceneActor` | `bAutoRebuild` (PS\| `PSConvert` | `kGroundSinkCm` | 11.2 | How far the grass ring is sunk below ground.Y (anti z-fighting, at least 4.2) |
+| `PSLayers` | `kMinGapCm`, `kLayerStepCm` | 1.0 / 4.2 | Visible top faces closer than 1 cm are separated to 4.2 cm (higher part grows up) |
+|Show) | true | Rebuild on property change |
 | `APSViewController` | `DefaultFlyDuration`, `StartView`, `StartFlyDuration` (PS\|View) | 1.0 / overview / 0.01 | Flight time and start view |
 | `APSViewController` | `FreeCameraFov`, `FreePawnClass`, `bTickInEditor` (PS\|View) | 70 / – / false | Free camera (P) |
 | `APSViewController` | `PreviewRoundStep`, `PreviewRebuildInterval`, `PreviewExitView` (PS\|Preview) | 1 / 0.12 s / overview | Rounding on exit, rebuild throttle, view after exit |
@@ -100,11 +102,11 @@ and changing them breaks parity.
 
 ## Tests
 
-15 automation tests (`ParametricScenes.*`):
+16 automation tests (`ParametricScenes.*`):
 
 | Module | Tests |
 | --- | --- |
-| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard` |
+| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight` |
 | Editor | `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
 
 Run with the editor open: Window → Developer Tools → Session Frontend → Automation, filter `ParametricScenes`, Run.
@@ -134,6 +136,7 @@ because Node was not installed. The checksum lines match `adapters/roblox/README
 - **Bake leftovers.** After Unbake, empty `ParametricScene/...` folders stay in the Outliner until the level is saved.
 - **Panel.** `WBP_PS_Panel` is an empty child Blueprint; the UI is built in C++ (`BuildUI`). It can be edited by hand in the Blueprint.
 - **Beam.** In Roblox the beam is a plane that always faces the camera (`FaceCamera`); in UE it is a fixed cone mesh (`SM_PS_BeamCone`), identical from every side. Deliberate difference.
+- **Ground ring is lower than Roblox terrain.** The Roblox ground is Terrain; in UE it is the mesh `SM_PS_GroundRing`, and every second forest slab (`altTop = 0`) lies exactly in the plane of its top, which flickered from a distance (z-fighting). The ring is sunk by `PSConvert::kGroundSinkCm` = 11.2 cm (0.4 stud, at least one floor-layer step of 4.2 cm; clear of the gate-tunnel faces at ground.Y - 0.25 and - 0.55 stud). A second, generic guard (`PSLayers`, `Adapter/PSLayers.h`) lifts the higher top of a visible pair of horizontal faces closer than 1 cm (one wall part at D=120) by up to 4.2 cm, bottom fixed; `ToUETransforms` feeds both the ISM buckets and Bake. The Roblox-space output (and the checksums) is untouched. Test: `ParametricScenes.ZFight`; reasoning and numbers: `docs/ue-port/spec.md` section 10. Not checked by eye in PIE.
 - **Ground colour is an assumption.** The scene has no ground colour; `GroundColor` (106, 127, 63) is a guess of the default Roblox Terrain grass colour. Check against Studio and change `GroundColor` if it differs.
 - **Standalone game.** The scene is built in `OnConstruction` and, as a safety net, in `BeginPlay` (a placed actor does not run `OnConstruction` in a packaged game and the ISM components are transient). The panel Blueprint is packaged through the hard reference `APSViewController::PanelWidgetClass` (filled by `make_assets.ps1`); without it the native `UPSPanelWidget` is used with a warning.
 - **Deliberate.** `R` rebuilds once per press without the 0.12 s throttle; the spot lights cast shadows as the scene says (`Shadows`).

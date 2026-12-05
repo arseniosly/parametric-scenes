@@ -1,9 +1,10 @@
 // Bake of the Well Sanctuary scene into level actors. See Bake/PSBake.h and docs/ue-port/spec.md section 9.
-// Geometry / rules are the SAME as the ISM drawing: transforms from PSConvert::ToUETransform, mesh / material / shadow / collision / colour from
+// Geometry / rules are the SAME as the ISM drawing: transforms from PSLayers::ToUETransforms (PSConvert::ToUETransform + the anti z-fighting lift), mesh / material / shadow / collision / colour from
 // APSSceneActor::DescribePart, light / beam / ground from the same PSConvert calls as SyncLights / SyncBeams / SyncGround.
 #include "Bake/PSBake.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSLayers.h"
 #include "Adapter/PSSceneActor.h"
 #include "Components/LightComponent.h"
 #include "Components/PointLightComponent.h"
@@ -195,13 +196,15 @@ namespace PSBake
 		// (3) parts
 		TMap<FString, int32> Counter;
 		R.Actors.Reserve(Out.Prims.Num() + kFxReserve);
-		for (const FPSPrimitive& Prim : Out.Prims)
+		const TArray<FTransform> PartXf = PSLayers::ToUETransforms(Out); // the same transforms as the ISM buckets (PSConvert + the anti z-fighting lift)
+		for (int32 PrimIdx = 0; PrimIdx < Out.Prims.Num(); PrimIdx++)
 		{
+			const FPSPrimitive& Prim = Out.Prims[PrimIdx];
 			const FPSPartSpec Spec = APSSceneActor::DescribePart(Prim, Scene->ShadowMinSize);
 			const int32 Number = ++Counter.FindOrAdd(Prim.Group);
 			const FString Label = MakeLabel(Prim.Group, Number);
 			const FName Folder = GroupFolder(Root, Prim.Group);
-			const FTransform Xf = PSConvert::ToUETransform(Prim) * SrcXf;
+			const FTransform Xf = PartXf[PrimIdx] * SrcXf;
 			AStaticMeshActor* A = SpawnDeferred<AStaticMeshActor>(World, Level, Xf, Label, Folder, Src);
 			if (!A) return Fail(TEXT("cannot spawn ") + Label);
 			UStaticMeshComponent* C = A->GetStaticMeshComponent();
@@ -272,7 +275,7 @@ namespace PSBake
 			}
 		if (Scene->bShowGround && Out.Ground.IsSet())
 		{
-			const FTransform Xf = FTransform(PSConvert::ToUE(FVector(0.0, Out.Ground.GetValue().Y, 0.0))) * SrcXf;
+			const FTransform Xf = FTransform(PSConvert::ToUEGroundRing(Out.Ground.GetValue().Y)) * SrcXf; // sunk by kGroundSinkCm, like SyncGround
 			const FString Label = MakeLabel(TEXT("Ground"), ++R.Grounds);
 			AStaticMeshActor* A = SpawnDeferred<AStaticMeshActor>(World, Level, Xf, Label, Fx, Src);
 			if (!A) return Fail(TEXT("cannot spawn ") + Label);

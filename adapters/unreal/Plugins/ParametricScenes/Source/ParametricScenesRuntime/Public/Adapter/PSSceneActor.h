@@ -135,6 +135,12 @@ public:
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	double LastRebuildMs = 0.0;
 
+	/** Parts whose top was lifted by PSLayers (visible faces closer than PSLayers::kMinGapCm) in the last Rebuild, and the time of that pass, ms. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastRaisedParts = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	double LastLayersMs = 0.0;
+
 	/** Number of lights / beams / 1 if the ground ring exists after the last Rebuild. */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastLightCount = 0;

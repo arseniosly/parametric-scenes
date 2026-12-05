@@ -99,6 +99,8 @@
 | Луч (Beam) | плоскость, всегда лицом к камере (`FaceCamera`) | неподвижный конус `SM_PS_BeamCone` | Выглядит одинаково с любой стороны; не parity-критично (§2) |
 | Цвет земли | цвет травы Terrain (не задан в сцене) | `GroundColor` = (106, 127, 63) | **Допущение**: нужно сверить со Studio (§2) |
 | Запечённая сцена (`bBaked`) | — | `Rebuild`, R, V отказываются (warning), панель неактивна | Картинка — bake-акторы; Unbake перестраивает безусловно (§9) |
+| Кольцо травы по высоте | Terrain, верх = `ground.y` | `SM_PS_GroundRing` ниже на `kGroundSinkCm` = 11.2 см (0.4 stud) | Плиты леса с `altTop = 0` лежат ровно в плоскости верха кольца и мерцают издалека; Terrain в Roblox с частями не конфликтует (spec §10) |
+| Верх одной из двух видимых граней ближе 1 см | как сгенерировано (случайность генератора, 0.0013 stud) | выше на ≈ 4.2 см (`PSLayers`, при D=120 одна деталь стены) | Z-fighting; низ и вывод `Build(P)` не меняются, контрольные суммы те же (spec §10) |
 | R без троттла, тени спота | — | одна перестройка на нажатие; тени из данных сцены | Осознанно оставлено (§7) |
 
 ## 11. Что проверяет какой тест (сводка)
@@ -115,17 +117,19 @@
 | `Preview` | `PSPreviewTests.cpp` | Runtime |
 | `Panel` | `PSPanelTests.cpp` | Runtime |
 | `BakedGuard` | `PSBakedGuardTests.cpp` | Runtime |
+| `ZFight` | `PSZFightTests.cpp` | Runtime |
 | `Assets` | `ParametricScenesEditor/.../PSAssetsTests.cpp` | Editor |
 | `Bake`, `BakeLevel` | `ParametricScenesEditor/.../PSBakeTests.cpp` | Editor |
 | `ActorLevel` | `ParametricScenesEditor/.../PSLevelTests.cpp` | Editor |
 
 ## 12. Не проверено и TODO
 
-- Прогон тестов: 15 из 15 зелёные (командная строка, без рендера); в открытом редакторе через MCP прогон не повторялся.
+- Прогон тестов: 16 из 16 зелёные (после §10 spec.md, добавлен `ZFight`) (командная строка, без рендера); в открытом редакторе через MCP прогон не повторялся.
 - Node-прогон `dump_expected.ts` (сейчас эталон из браузерного JS).
 - Фактическая разница суммы (≤ 3.3e-7) записана только здесь, тест её не утверждает — лишь допуск 1e-3.
 - Клики мышью по панели в PIE; клавиша `V` в PIE (проверен только `ps.Preview sim`).
 - Цвет запечённых деталей в рендере (проверены данные, граф материала, компиляция).
 - Калибровка света (`KSpot`, `KPoint`).
-- Командная строка `UnrealEditor-Cmd.exe <uproject> -ExecCmds="Automation RunTests ParametricScenes; Quit" -nullrhi` проверена (15 из 15); `ActorLevel` при этом пересохраняет `L_WellSanctuary`.
+- Командная строка `UnrealEditor-Cmd.exe <uproject> -ExecCmds="Automation RunTests ParametricScenes; Quit" -nullrhi` проверена (16 из 16); `ActorLevel` при этом пересохраняет `L_WellSanctuary`.
 - Cooked-сборка не делалась: страховка `BeginPlay` проверена тестом `BakedGuard`, а не упакованной игрой; отдельный запуск `-game` без cook строит сцену уже в `OnConstruction`.
+- Z-fighting (spec §10): мерцание исправлено числами (`ParametricScenes.ZFight`), глазами в PIE (overview / top, полоса леса за стеной) не проверено.

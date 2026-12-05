@@ -7,6 +7,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSLayers.h"
 #include "Adapter/PSSceneActor.h"
 #include "Adapter/PSSceneActorChecks.h"
 #include "Engine/EngineTypes.h"
@@ -52,6 +53,7 @@ int32 PSTest::CheckActor(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 		const FPSSceneDef& Def = PSWell::GetSceneDef();
 		if (Def.Constrain) Def.Constrain(Params);
 		const FPSSceneOutput Out = Def.Build(Params);
+		const TArray<FTransform> Final = PSLayers::ToUETransforms(Out); // transforms as drawn: PSConvert + the anti z-fighting lift
 		if (ExpectedParts >= 0) T.TestEqual(*(Tag + TEXT(" part count of the scene")), Out.Prims.Num(), ExpectedParts);
 		T.TestEqual(*(Tag + TEXT(" instances = parts")), A->GetInstanceCount(), Out.Prims.Num());
 		T.TestEqual(*(Tag + TEXT(" LastPartCount")), A->LastPartCount, Out.Prims.Num());
@@ -102,7 +104,7 @@ int32 PSTest::CheckActor(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 			FTransform Got;
 			if (!C->GetInstanceTransform(S.Value, Got, true)) { T.AddError(Tag + TEXT(": no instance in ") + Name); continue; }
 			const FBox Local = C->GetStaticMesh()->GetBoundingBox();
-			const FBox Want = WorldBox(Local, PSConvert::ToUETransform(P) * A->GetActorTransform());
+			const FBox Want = WorldBox(Local, Final[S.Key] * A->GetActorTransform());
 			const FBox Have = WorldBox(Local, Got);
 			const double Err = FMath::Max((Want.Min - Have.Min).GetAbsMax(), (Want.Max - Have.Max).GetAbsMax());
 			MaxBoundsErr = FMath::Max(MaxBoundsErr, Err);
@@ -151,7 +153,8 @@ int32 PSTest::CheckActor(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 		{
 			const FPSGroundRing& R = Out.Ground.GetValue();
 			const double Z = G->GetRelativeLocation().Z;
-			T.TestTrue(FString::Printf(TEXT("%s ground Z %g = Ht*K %g"), *Tag, Z, Ht * PSConvert::K), FMath::Abs(Z - Ht * PSConvert::K) <= kHeightTolCm && FMath::Abs(Z - R.Y * PSConvert::K) <= kHeightTolCm);
+			const double WantZ = Ht * PSConvert::K - PSConvert::kGroundSinkCm; // the ring is sunk by kGroundSinkCm (z-fighting with the forest slabs)
+			T.TestTrue(FString::Printf(TEXT("%s ground Z %g = Ht*K - sink %g"), *Tag, Z, WantZ), FMath::Abs(Z - WantZ) <= kHeightTolCm && FMath::Abs(Z - (R.Y * PSConvert::K - PSConvert::kGroundSinkCm)) <= kHeightTolCm);
 			// Clipping of our own addition: top of the ring = ground.Y (mesh top at local 0), inner radius clears the wall.
 			const FBox Mesh = G->GetStaticMesh()->GetBoundingBox();
 			T.TestTrue(*(Tag + TEXT(" ring top at local z = 0")), FMath::Abs(Mesh.Max.Z) <= 1e-3);
@@ -163,6 +166,7 @@ int32 PSTest::CheckActor(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 		if (Out.Ground.IsSet())
 		{
 			const FPSGroundRing& R = Out.Ground.GetValue();
+			const double RingTop = R.Y - PSConvert::kGroundSinkCm / PSConvert::K; // studs: top of the sunk ring
 			TMap<FString, int32> Touch;
 			int32 CoplanarWithRing = 0;
 			for (const FPSPrimitive& P : Out.Prims)
@@ -176,11 +180,11 @@ int32 PSTest::CheckActor(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 					YMin = FMath::Min(YMin, W.Y); YMax = FMath::Max(YMax, W.Y);
 				}
 				if (P.Shape == EPSShape::Template) continue; // template parts are gate blocks inside the wall line; their size is the unit (1,1,1)
-				if (RMax > R.Inner && YMax > R.Y - PSWell::GroundRing::Depth && YMin < R.Y)
+				if (RMax > R.Inner && YMax > RingTop - PSWell::GroundRing::Depth && YMin < RingTop)
 				{
 					Touch.FindOrAdd(P.Group)++;
 					// Gate tunnel blocks run outwards through the forest-floor mound by design (also in Roblox, where terrain is filled around them): allowed, but no face may lie in the plane of the ring top (z-fighting).
-					if (P.Group == TEXT("Gates") && (FMath::Abs(YMax - R.Y) < kRingFaceGap || FMath::Abs(YMin - R.Y) < kRingFaceGap)) CoplanarWithRing++;
+					if (P.Group == TEXT("Gates") && (FMath::Abs(YMax - RingTop) < kRingFaceGap || FMath::Abs(YMin - RingTop) < kRingFaceGap)) CoplanarWithRing++;
 					if (P.Group == TEXT("Gates")) T.AddInfo(FString::Printf(TEXT("%s ring-volume part: Gates shape %s size %s rmax %.3f y %.3f..%.3f ring y %.3f"), *Tag, PSShapeToString(P.Shape), *P.Size.ToString(), RMax, YMin, YMax, R.Y));
 				}
 			}
@@ -220,6 +224,7 @@ void PSTest::CheckTraces(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 	FPSParams Params = InParams;
 	if (Def.Constrain) Def.Constrain(Params);
 	const FPSSceneOutput Out = Def.Build(Params);
+	const TArray<FTransform> Final = PSLayers::ToUETransforms(Out);
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(PSActorTrace), /*bTraceComplex=*/false);
 
 	// Index of the primitive inside its bucket (instance index) for prim number PrimIdx.
@@ -264,7 +269,7 @@ void PSTest::CheckTraces(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 	auto RadialHit = [&](int32 PrimIdx, bool bExpectHit, const TCHAR* What)
 	{
 		const FPSPrimitive& P = Out.Prims[PrimIdx];
-		const FTransform Tr = PSConvert::ToUETransform(P) * A->GetActorTransform();
+		const FTransform Tr = Final[PrimIdx] * A->GetActorTransform();
 		const TObjectPtr<UInstancedStaticMeshComponent>* Bucket = A->GetBuckets().Find(APSSceneActor::BucketName(P, A->ShadowMinSize));
 		if (!Bucket || !*Bucket) { T.AddError(Tag + TEXT(": no bucket for ") + What); return; }
 		const double R = 50.0 * FMath::Max(Tr.GetScale3D().X, Tr.GetScale3D().Z);
@@ -283,7 +288,7 @@ void PSTest::CheckTraces(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 		if (P.Shape != EPSShape::Template || P.Template != TEXT("arch-block")) continue;
 		const TObjectPtr<UInstancedStaticMeshComponent>* Bucket = A->GetBuckets().Find(APSSceneActor::BucketName(P, A->ShadowMinSize));
 		if (!Bucket || !*Bucket) { T.AddError(Tag + TEXT(": no arch bucket")); break; }
-		const FTransform Tr = PSConvert::ToUETransform(P) * A->GetActorTransform();
+		const FTransform Tr = Final[I] * A->GetActorTransform();
 		const FVector Inside = Tr.TransformPosition(PSConvert::ToUEMeshVertex(FVector(0.0, PSWell::GateH - 0.5, PSWell::GD * 0.5)));
 		const FVector Above = Tr.TransformPosition(PSConvert::ToUEMeshVertex(FVector(0.0, PSWell::GateH + 0.5, PSWell::GD * 0.5)));
 		T.TestTrue(*(Tag + TEXT(" trace gate arch block hit from above")), HitsOnly(Above, Inside, *Bucket, InstanceIndex(I)));
@@ -300,7 +305,7 @@ void PSTest::CheckTraces(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 		for (int32 K = 0; K < 12 && !bHit; K++)
 		{
 			const double Th = 2.0 * PI * K / 12.0;
-			const FVector P = A->GetActorTransform().TransformPosition(PSConvert::ToUE(FVector(Rm * FMath::Cos(Th), G.Y, Rm * FMath::Sin(Th))));
+			const FVector P = A->GetActorTransform().TransformPosition(PSConvert::ToUE(FVector(Rm * FMath::Cos(Th), G.Y, Rm * FMath::Sin(Th))) - FVector(0.0, 0.0, PSConvert::kGroundSinkCm));
 			FHitResult H;
 			if (HitsOnly(P + FVector(0, 0, 50), P - FVector(0, 0, 50), A->GetGround(), -1, &H)) { bHit = true; Err = FMath::Abs(H.ImpactPoint.Z - P.Z); }
 		}

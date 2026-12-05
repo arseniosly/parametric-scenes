@@ -3,6 +3,8 @@
 // transforms and lights all go through PSConvert (ToUE, ToUETransform, ToUELight), including the ground ring height.
 #include "Adapter/PSSceneActor.h"
 
+#include "Adapter/PSLayers.h"
+
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LightComponent.h"
 #include "Components/PointLightComponent.h"
@@ -305,14 +307,21 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	const FPSSceneOutput Out = Def.Build(P);
 	const double T1 = FPlatformTime::Seconds();
 
-	// ---- 2. buckets: key = (group, shape or template, material, decor, shadow); transforms only through PSConvert
+	// ---- 1b. final transforms: PSConvert + the anti z-fighting lift of PSLayers (the same function Bake uses, so Bake == ISM)
+	int32 Raised = 0;
+	const TArray<FTransform> PartXf = PSLayers::ToUETransforms(Out, &Raised);
+	LastRaisedParts = Raised;
+	LastLayersMs = (FPlatformTime::Seconds() - T1) * 1000.0;
+
+	// ---- 2. buckets: key = (group, shape or template, material, decor, shadow); transforms only through PSConvert / PSLayers
 	TArray<FBucketData> Data;
 	TMap<uint64, int32> KeyToBucket;
 	TMap<FString, int32> GroupIds, TemplateIds;
 	Data.Reserve(kExpectedBuckets);
 	KeyToBucket.Reserve(kExpectedBuckets);
-	for (const FPSPrimitive& Prim : Out.Prims)
+	for (int32 PrimIdx = 0; PrimIdx < Out.Prims.Num(); PrimIdx++)
 	{
+		const FPSPrimitive& Prim = Out.Prims[PrimIdx];
 		const bool bShadow = CastsShadow(Prim, ShadowMinSize);
 		int32 ShapeCode = kShapeBlock;
 		if (Prim.Shape == EPSShape::Cylinder) ShapeCode = kShapeCylinder;
@@ -341,7 +350,7 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 			Found = &KeyToBucket.Add(Key, Data.Add(MoveTemp(B)));
 		}
 		FBucketData& B = Data[*Found];
-		B.Transforms.Add(PSConvert::ToUETransform(Prim));
+		B.Transforms.Add(PartXf[PrimIdx]);
 		const FLinearColor Color = PartColor(Prim);
 		B.Colors.Add(Color.R);
 		B.Colors.Add(Color.G);
@@ -505,7 +514,8 @@ void APSSceneActor::SyncBeams(const FPSSceneOutput& Out)
 }
 
 // Ground ring (paintGround): SM_PS_GroundRing (inner 97.5, outer 258 studs, top at local z = 0) with MI_PS_Grass; ONE instance,
-// created once - later rebuilds only move the component to Z = ground.Y * K (paintGround also caches). If the scene ever changes
+// created once - later rebuilds only move the component to Z = ground.Y * K - kGroundSinkCm (paintGround also caches; the sink is the one deliberate
+// difference from Roblox, see PSConvert.h kGroundSinkCm). If the scene ever changes
 // Inner / Outer the baked mesh no longer matches: a warning is logged. Manually changeable: GroundColor, bShowGround.
 void APSSceneActor::SyncGround(const FPSSceneOutput& Out)
 {
@@ -537,8 +547,8 @@ void APSSceneActor::SyncGround(const FPSSceneOutput& Out)
 	}
 	const float Rgb[kCustomFloats] = { Lin.R, Lin.G, Lin.B };
 	GroundComp->SetCustomData(0, MakeArrayView(Rgb, kCustomFloats), true);
-	// Height through PSConvert (Roblox up = Y): ToUE(0, G.Y, 0) = (0, 0, G.Y * K).
-	GroundComp->SetRelativeLocation(PSConvert::ToUE(FVector(0.0, G.Y, 0.0)));
+	// Height through PSConvert (Roblox up = Y): (0, 0, G.Y * K - kGroundSinkCm). The sink keeps the ring top out of the plane of the forest slab tops (z-fighting).
+	GroundComp->SetRelativeLocation(PSConvert::ToUEGroundRing(G.Y));
 }
 
 // Names of all assets of the adapter: 7 meshes + 9 materials (MI_PS_<Material>). Change together with PSMakeAssets.

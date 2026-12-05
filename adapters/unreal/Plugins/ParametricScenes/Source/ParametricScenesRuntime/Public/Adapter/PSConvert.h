@@ -37,6 +37,19 @@ namespace PSConvert
 	 */
 	constexpr bool bFlipTriangleWinding = false;
 
+	/**
+	 * How far the grass ring SM_PS_GroundRing is sunk below ground.Y, cm. Why: in Roblox the ground is Terrain, which the forest slabs never z-fight with;
+	 * in Unreal the ring is a mesh, and the Forest slabs of the scene (top = ground.Y + altTop, altTop = 0 for every second slab) lie EXACTLY in the plane of
+	 * its top (diagnosis: ParametricScenes.ZFight, 33 / 36 / 74 visible coincident slabs at D = 90 / 120 / 180) and flicker from a distance. 11.2 cm = 0.4 stud. The faces near the ring plane are the lowest forest slab top (ground.Y - 0.12 stud),
+	 * the gate tunnel roof top (ground.Y - 0.25 stud: the scene puts it just under the ground) and the bottom of its earth cap (ground.Y - 0.55 stud); 0.4 stud is 4.2 cm (one floor-layer step, 0.15 stud) from the last two and
+	 * 7.8 cm from the first, and the ring is below every slab. The lowest slabs, which used to be hidden under the ring, now show (the ring is only the base colour). Manually changeable
+	 * (>= 4.2 keeps the layer step; 0 brings the z-fighting back). Used by APSSceneActor::SyncGround and by Bake only; the Roblox-space output is untouched.
+	 */
+	constexpr double kGroundSinkCm = 11.2;
+
+	/** Location (cm) of the grass ring (instance / baked actor) for the scene ground height in studs: ToUE(0, GroundY, 0) lowered by kGroundSinkCm. */
+	PARAMETRICSCENESRUNTIME_API FVector ToUEGroundRing(double GroundY);
+
 	/** Roblox point/position (studs) -> UE position (cm): (-z, x, y) * K. */
 	PARAMETRICSCENESRUNTIME_API FVector ToUE(const FVector& RbxPoint);
 

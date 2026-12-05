@@ -15,6 +15,12 @@ namespace PSConvert
 		return FVector(-D.Z, D.X, D.Y);
 	}
 
+	// Ring location: the ground height through ToUE, then down by kGroundSinkCm (z-fighting of the forest slabs with the ring top). Changeable: kGroundSinkCm in the header.
+	FVector ToUEGroundRing(double GroundY)
+	{
+		return ToUE(FVector(0.0, GroundY, 0.0)) - FVector(0.0, 0.0, kGroundSinkCm);
+	}
+
 	// UE point (cm) -> Roblox (studs). Inverse of ToUE.
 	FVector FromUE(const FVector& P)
 	{

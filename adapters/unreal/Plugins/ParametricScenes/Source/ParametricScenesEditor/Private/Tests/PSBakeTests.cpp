@@ -199,7 +199,7 @@ namespace
 			const double Top = GroundA->GetActorLocation().Z;
 			const double Bottom = Top - PSWell::GroundRing::Depth * PSConvert::K;
 			const double InnerCm = Ring.Inner * PSConvert::K;
-			T.TestTrue(*(Tag + TEXT(" ring top = ground.Y * K")), FMath::Abs(Top - Ring.Y * PSConvert::K) < 1e-3);
+			T.TestTrue(*(Tag + TEXT(" ring top = ground.Y * K - kGroundSinkCm")), FMath::Abs(Top - (Ring.Y * PSConvert::K - PSConvert::kGroundSinkCm)) < 1e-3);
 			TMap<FString, int32> Inside;
 			int32 Coplanar = 0;
 			for (int32 I = 0; I < Out.Prims.Num(); I++)

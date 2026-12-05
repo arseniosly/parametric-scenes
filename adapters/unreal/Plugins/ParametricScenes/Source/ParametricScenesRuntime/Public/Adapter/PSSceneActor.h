@@ -269,6 +269,9 @@ protected:
 	 */
 	virtual void BeginPlay() override;
 
+	/** Logs one summary line (parts, buckets, instances, finite bounds); a diagnostic for packaged builds, see BeginPlay. */
+	void LogRuntimeSummary() const;
+
 private:
 	/** Hard references to the meshes and materials (see GetAssets). Empty in the class defaults on purpose: an instance whose map is filled differs from the defaults, so the level saves the references (a map equal to the CDO would not be saved and the cooker would not see it). */
 	UPROPERTY(EditAnywhere, Category = "PS|Assets")

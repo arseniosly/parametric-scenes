@@ -324,7 +324,7 @@ namespace PSBake
 		Scene->SetActorHiddenInGame(false);
 		Scene->SetIsTemporarilyHiddenInEditor(false);
 		Scene->SetActorEnableCollision(Scene->bActorCollisionBeforeBake);
-		if (Scene->bAutoRebuild) Scene->Rebuild();
+		Scene->Rebuild(); // unconditional (also with bAutoRebuild off): the ISM picture must come back, bBaked is already false
 		R.bOk = true;
 		R.Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
 		UE_LOG(LogPSBake, Display, TEXT("Unbake %s: %d actors removed, %.1f ms"), *Scene->GetName(), R.Replaced, R.Ms);

@@ -81,6 +81,8 @@
 - `ParametricScenes.Actor` (`PSActorTests.cpp`): 2720 и 3778 деталей, без NaN, bounds 100 см.
 - `ParametricScenes.ActorLevel` (`PSLevelTests.cpp`): актор `PS_WellSanctuary` в уровне — 36 ISM-компонентов (35 корзин + кольцо), без дублей; правки H/D/KSpot не растят число компонентов; после сохранения и перезагрузки счёт тот же; пакет уровня ссылается на все `SM_PS_*` и `MI_PS_*`.
 - `ParametricScenes.Panel` (`PSPanelTests.cpp`): слайдеры и их min / max / step из `ParamDef`, Constrain W 36 → 33 при D = 90, троттлинг 0.12 с на подставленном времени (немедленная + отложенная перестройка, побеждает последнее значение), шаги кнопок, PREVIEW, R, текст статистики. Клики мышью не проверены автоматически.
+- `ParametricScenes.BakedGuard` (`PSBakedGuardTests.cpp`): при `bBaked` отказ `Rebuild()` / `Rebuild(Params)`, неактивная панель (правки, `TickRebuild`, BAKED в статистике, `SetIsEnabled(false)`), R и V не работают, после снятия флага всё возвращается; страховка `BeginPlay` (строит без корзин, не строит при `bAutoRebuild = false` и при `bBaked`).
+- `ParametricScenes.Bake`: Unbake при `bAutoRebuild = false` всё равно перестраивает ISM из текущих H/D/W.
 
 ## 10. Осознанные расхождения с Roblox (из `spec.md`)
 
@@ -94,6 +96,10 @@
 | Свет | Brightness | `KSpot` / `KPoint` (кд на единицу) | Калибруется глазами, не parity-критично (§3) |
 | Bake с неравномерным масштабом | — | работает, пишет Warning | Один `FTransform` не хранит перекос (§9) |
 | Панель | ScreenGui | UMG: UI строится в C++, `WBP_PS_Panel` пустой | Работает как нативный класс (§7) |
+| Луч (Beam) | плоскость, всегда лицом к камере (`FaceCamera`) | неподвижный конус `SM_PS_BeamCone` | Выглядит одинаково с любой стороны; не parity-критично (§2) |
+| Цвет земли | цвет травы Terrain (не задан в сцене) | `GroundColor` = (106, 127, 63) | **Допущение**: нужно сверить со Studio (§2) |
+| Запечённая сцена (`bBaked`) | — | `Rebuild`, R, V отказываются (warning), панель неактивна | Картинка — bake-акторы; Unbake перестраивает безусловно (§9) |
+| R без троттла, тени спота | — | одна перестройка на нажатие; тени из данных сцены | Осознанно оставлено (§7) |
 
 ## 11. Что проверяет какой тест (сводка)
 
@@ -108,16 +114,18 @@
 | `View` | `PSViewTests.cpp` | Runtime |
 | `Preview` | `PSPreviewTests.cpp` | Runtime |
 | `Panel` | `PSPanelTests.cpp` | Runtime |
+| `BakedGuard` | `PSBakedGuardTests.cpp` | Runtime |
 | `Assets` | `ParametricScenesEditor/.../PSAssetsTests.cpp` | Editor |
 | `Bake`, `BakeLevel` | `ParametricScenesEditor/.../PSBakeTests.cpp` | Editor |
 | `ActorLevel` | `ParametricScenesEditor/.../PSLevelTests.cpp` | Editor |
 
 ## 12. Не проверено и TODO
 
-- Прогон всех 14 тестов после последних правок (unreal-mcp был выключен). Последний известный статус — в `tasks.md`.
+- Прогон тестов: 15 из 15 зелёные (командная строка, без рендера); в открытом редакторе через MCP прогон не повторялся.
 - Node-прогон `dump_expected.ts` (сейчас эталон из браузерного JS).
 - Фактическая разница суммы (≤ 3.3e-7) записана только здесь, тест её не утверждает — лишь допуск 1e-3.
 - Клики мышью по панели в PIE; клавиша `V` в PIE (проверен только `ps.Preview sim`).
 - Цвет запечённых деталей в рендере (проверены данные, граф материала, компиляция).
 - Калибровка света (`KSpot`, `KPoint`).
-- Командная строка запуска тестов (`-ExecCmds="Automation RunTests ParametricScenes"`) не проверена.
+- Командная строка `UnrealEditor-Cmd.exe <uproject> -ExecCmds="Automation RunTests ParametricScenes; Quit" -nullrhi` проверена (15 из 15); `ActorLevel` при этом пересохраняет `L_WellSanctuary`.
+- Cooked-сборка не делалась: страховка `BeginPlay` проверена тестом `BakedGuard`, а не упакованной игрой; отдельный запуск `-game` без cook строит сцену уже в `OnConstruction`.

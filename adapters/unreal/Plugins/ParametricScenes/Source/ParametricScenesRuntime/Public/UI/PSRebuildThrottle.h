@@ -1,4 +1,4 @@
-// Rebuild throttle of the panel (task T9). Counterpart of the `dirty` / `lastBuild` pair in the RenderStepped block of
+// Rebuild throttle of the panel. Counterpart of the `dirty` / `lastBuild` pair in the RenderStepped block of
 // adapters/roblox/src/client/main.client.ts:
 //     if (dirty && os.clock() - lastBuild > 0.12) { dirty = false; lastBuild = os.clock(); rebuild(); }
 // The time is passed in (no clock inside), so the tests drive it by hand without waiting.

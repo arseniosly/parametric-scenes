@@ -33,6 +33,10 @@ namespace
 	constexpr float kPanelPadding = 14.f;
 	constexpr float kRowGap = 8.f;
 	constexpr float kCornerRadius = 8.f;
+	constexpr float kStatsTopPadding = 2.f;      // gap above the statistics line
+	constexpr float kValueRightPadding = 8.f;    // gap between the value label and the - button
+	constexpr float kPlusLeftPadding = 6.f;      // gap between the - and + buttons
+	constexpr float kSliderTopPadding = 4.f;     // gap between the label line and the slider
 	// Unicode: minus sign U+2212 for the button, middle dot U+00B7 in the statistics (the sample uses the same characters).
 	const TCHAR* const kMinusText = TEXT("−");
 	const TCHAR* const kPlusText = TEXT("+");
@@ -124,9 +128,10 @@ void UPSPanelWidget::BuildUI()
 	TitleText = MakeText(WidgetTree, Def.Title.ToUpper(), kTitleSize, Text, true);
 	Column->AddChild(TitleText);
 	StatsText = MakeText(WidgetTree, FString(), kStatsSize, Stats, false);
-	Cast<UVerticalBoxSlot>(Column->AddChild(StatsText))->SetPadding(FMargin(0.f, 2.f, 0.f, kRowGap));
+	Cast<UVerticalBoxSlot>(Column->AddChild(StatsText))->SetPadding(FMargin(0.f, kStatsTopPadding, 0.f, kRowGap));
 
 	Sliders.Reset();
+	Buttons.Reset();
 	ValueLabels.Reset();
 	for (int32 I = 0; I < Defs.Num(); I++)
 	{
@@ -146,7 +151,7 @@ void UPSPanelWidget::BuildUI()
 		Value->SetJustification(ETextJustify::Right);
 		UHorizontalBoxSlot* VS = Cast<UHorizontalBoxSlot>(Line->AddChild(Value));
 		VS->SetVerticalAlignment(VAlign_Center);
-		VS->SetPadding(FMargin(0.f, 0.f, 8.f, 0.f));
+		VS->SetPadding(FMargin(0.f, 0.f, kValueRightPadding, 0.f));
 		ValueLabels.Add(Value);
 
 		for (const int32 Sign : { -1, 1 })
@@ -158,11 +163,12 @@ void UPSPanelWidget::BuildUI()
 			B->SetBackgroundColor(Btn);
 			B->AddChild(MakeText(WidgetTree, Sign < 0 ? kMinusText : kPlusText, kButtonTextSize, Text, true));
 			B->OnClicked.AddDynamic(B, &UPSStepButton::HandleClick);
+			Buttons.Add(B);
 			USizeBox* Side = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
 			Side->SetWidthOverride(kButtonSide);
 			Side->SetHeightOverride(kButtonSide);
 			Side->AddChild(B);
-			Cast<UHorizontalBoxSlot>(Line->AddChild(Side))->SetPadding(FMargin(Sign < 0 ? 0.f : 6.f, 0.f, 0.f, 0.f));
+			Cast<UHorizontalBoxSlot>(Line->AddChild(Side))->SetPadding(FMargin(Sign < 0 ? 0.f : kPlusLeftPadding, 0.f, 0.f, 0.f));
 		}
 
 		UPSParamSlider* S = WidgetTree->ConstructWidget<UPSParamSlider>(UPSParamSlider::StaticClass());
@@ -176,7 +182,7 @@ void UPSPanelWidget::BuildUI()
 		S->SetSliderBarColor(Btn);
 		S->SetSliderHandleColor(Accent);
 		S->OnValueChanged.AddDynamic(S, &UPSParamSlider::HandleValue);
-		Cast<UVerticalBoxSlot>(Row->AddChild(S))->SetPadding(FMargin(0.f, 4.f, 0.f, 0.f));
+		Cast<UVerticalBoxSlot>(Row->AddChild(S))->SetPadding(FMargin(0.f, kSliderTopPadding, 0.f, 0.f));
 		Sliders.Add(S);
 	}
 
@@ -287,20 +293,21 @@ double UPSPanelWidget::GetParam(const FString& Key) const
 	return V ? *V : 0.0;
 }
 
-// Button step (the sample: P[key] = clamp(P[key] + sign * step * 4, min, max)). Blocked while the preview runs.
+// Button step (the sample: P[key] = clamp(P[key] + sign * step * 4, min, max)). Blocked while the preview runs and while the scene is baked.
 void UPSPanelWidget::StepParam(int32 Index, int32 Sign)
 {
 	if (!Defs.IsValidIndex(Index)) return;
 	if (Controller && Controller->bPreviewing) return;
+	if (IsSceneBaked()) return;
 	const FPSParamDef& D = Defs[Index];
 	SetParam(D.Key, GetParam(D.Key) + Sign * D.Step * ButtonStepFactor);
 }
 
-// Slider drag: snap to the step and set; during the preview the user edit is dropped and the slider goes back to the value.
+// Slider drag: snap to the step and set; during the preview and while the scene is baked the user edit is dropped and the slider goes back to the value.
 void UPSPanelWidget::UserSetSlider(int32 Index, float SliderValue)
 {
 	if (bSyncing || !Defs.IsValidIndex(Index)) return; // bSyncing: echo of our own SetValue (RefreshWidgets), not a user drag
-	if (Controller && Controller->bPreviewing) { RefreshWidgets(); return; }
+	if ((Controller && Controller->bPreviewing) || IsSceneBaked()) { RefreshWidgets(); return; }
 	const FPSParamDef& D = Defs[Index];
 	SetParam(D.Key, Snap(D, SliderValue));
 }
@@ -310,6 +317,7 @@ bool UPSPanelWidget::TickRebuild(double Now)
 {
 	Throttle.MinInterval = RebuildInterval;
 	if (Controller && Controller->bPreviewing) { Throttle.bDirty = false; return false; } // the preview owns the scene: its rebuilds come from the controller (same 0.12 s throttle)
+	if (IsSceneBaked()) { Throttle.bDirty = false; return false; } // the baked actors are the picture: nothing to redraw (a pending edit is dropped)
 	if (!Throttle.ShouldRebuild(Now)) return false;
 	if (!Scene) ResolveLinks();
 	if (!Scene)
@@ -366,17 +374,37 @@ void UPSPanelWidget::RefreshWidgets()
 	}
 }
 
-// "N parts · X ms[ · PREVIEW]".
+// "N parts · X ms[ · PREVIEW]"; a baked scene shows "... · BAKED" (the numbers are those of the last ISM rebuild).
 FString UPSPanelWidget::MakeStatsText() const
 {
 	const int32 Parts = Scene ? Scene->LastPartCount : 0;
 	const int32 Ms = Scene ? FMath::RoundToInt(Scene->LastRebuildMs) : 0;
-	return FString::Printf(TEXT("%d parts%s%d ms%s"), Parts, kStatsSeparator, Ms, (Controller && Controller->bPreviewing) ? *(FString(kStatsSeparator) + TEXT("PREVIEW")) : TEXT(""));
+	const TCHAR* Tag = TEXT("");
+	if (IsSceneBaked()) Tag = TEXT("BAKED");
+	else if (Controller && Controller->bPreviewing) Tag = TEXT("PREVIEW");
+	return FString::Printf(TEXT("%d parts%s%d ms%s"), Parts, kStatsSeparator, Ms, Tag[0] ? *(FString(kStatsSeparator) + Tag) : TEXT(""));
 }
 
-// Writes the statistics label when the text changed.
+// True when the linked scene is baked (Scene->bBaked): the panel then does nothing.
+bool UPSPanelWidget::IsSceneBaked() const
+{
+	return Scene && Scene->bBaked;
+}
+
+// Disables the sliders and buttons while the scene is baked, enables them again after Unbake (written only when the state changes).
+void UPSPanelWidget::RefreshEnabled()
+{
+	const bool bEnable = !IsSceneBaked();
+	if (bEnable == bControlsEnabled) return;
+	bControlsEnabled = bEnable;
+	for (UPSParamSlider* S : Sliders) if (S) S->SetIsEnabled(bEnable);
+	for (UPSStepButton* B : Buttons) if (B) B->SetIsEnabled(bEnable);
+}
+
+// Writes the statistics label when the text changed (and the enabled state of the controls).
 void UPSPanelWidget::RefreshStats()
 {
+	RefreshEnabled();
 	if (!StatsText) return;
 	const FString S = MakeStatsText();
 	if (StatsText->GetText().ToString() != S) StatsText->SetText(FText::FromString(S));

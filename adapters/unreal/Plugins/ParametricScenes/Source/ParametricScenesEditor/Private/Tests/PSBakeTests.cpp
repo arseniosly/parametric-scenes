@@ -290,7 +290,13 @@ bool FPSBakeTest::RunTest(const FString& Parameters)
 
 	// ---- 2. re-bake at other parameters: the old actors are replaced, not duplicated
 	Scene->H = 64; Scene->D = 180; Scene->W = 36;
-	Scene->Rebuild(); // the source does not auto-rebuild (bAutoRebuild off) - an explicit Rebuild still works, so the ISM reference is current
+	// A baked source refuses Rebuild (the baked actors are the picture), so the ISM reference for the comparison is drawn with the flag lifted for this one call.
+	// The flag goes back at once: Bake then keeps the bAutoRebuildBeforeBake / collision values saved by the first Bake.
+	Scene->Rebuild();
+	TestEqual(TEXT("[D180] a baked source refuses Rebuild: still the D120 drawing"), Scene->GetInstanceCount(), kDefaultParts);
+	Scene->bBaked = false;
+	Scene->Rebuild();
+	Scene->bBaked = true;
 	Out = Generate(64, 180, 36);
 	const PSBake::FResult R2 = PSBake::Bake(Scene);
 	TestTrue(TEXT("re-Bake ok: ") + R2.Error, R2.bOk);
@@ -346,6 +352,19 @@ bool FPSBakeTest::RunTest(const FString& Parameters)
 		PSBake::Unbake(Scene);
 		TestFalse(TEXT("Unbake restores the previous collision flag (off)"), Scene->GetActorEnableCollision());
 		Scene->SetActorEnableCollision(true);
+
+		// Unbake rebuilds UNCONDITIONALLY: with bAutoRebuild off the ISM picture must still come back, from the CURRENT H / D / W (changed while baked), and bAutoRebuild stays off.
+		// While baked, Rebuild() is refused (the old picture is kept, the call only warns).
+		Scene->bAutoRebuild = false;
+		TestTrue(TEXT("Bake with bAutoRebuild off"), PSBake::Bake(Scene).bOk);
+		Scene->H = 44.0; Scene->D = 120.0; Scene->W = 22.0;
+		Scene->Rebuild();
+		TestEqual(TEXT("baked: Rebuild is refused, the instance count did not change"), Scene->GetInstanceCount(), kLargeParts);
+		const PSBake::FResult Off = PSBake::Unbake(Scene);
+		TestTrue(TEXT("Unbake with bAutoRebuild off ok"), Off.bOk);
+		TestFalse(TEXT("bAutoRebuild stays off after Unbake"), Scene->bAutoRebuild);
+		TestEqual(TEXT("Unbake rebuilt although bAutoRebuild is off: instances of the CURRENT H/D/W"), Scene->GetInstanceCount(), kDefaultParts);
+		Scene->bAutoRebuild = true;
 	}
 
 	// ---- 7. a rotated and UNIFORMLY scaled source: baked parts = ISM instances of the same source

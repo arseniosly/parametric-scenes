@@ -43,7 +43,8 @@ struct PARAMETRICSCENESRUNTIME_API FPSPartSpec
 /**
  * Well Sanctuary in the level. Tag/label "PS_WellSanctuary" is set by whoever places it (level L_WellSanctuary).
  * Rebuild() regenerates the scene; the actor also rebuilds itself in OnConstruction (spawn, level load, a property edited in the
- * details panel) unless bAutoRebuild is off. Components are transient (not saved in the level): the level stores only the parameters.
+ * details panel) and, as a safety net, in BeginPlay (standalone game) unless bAutoRebuild is off. Components are transient (not saved in the
+ * level): the level stores only the parameters. While bBaked is set every Rebuild is refused with a warning (the baked actors are the picture).
  */
 UCLASS(BlueprintType, meta = (DisplayName = "PS Scene Actor"))
 class PARAMETRICSCENESRUNTIME_API APSSceneActor : public AActor
@@ -104,7 +105,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show", meta = (ClampMin = "0"))
 	double ShadowMinSize = DefaultShadowMinSize;
 
-	/** Rebuild in OnConstruction (spawn, load, property change, move). Switch off to rebuild only by hand (Rebuild button). */
+	/** Rebuild in OnConstruction / BeginPlay (spawn, load, property change, move). Switch off to rebuild only by hand (Rebuild button). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
 	bool bAutoRebuild = true;
 
@@ -147,14 +148,14 @@ public:
 	/**
 	 * Regenerates the scene from H, D, W (Constrain is applied first; the constrained W is written back to the property).
 	 * Same-key buckets are reused (ClearInstances + AddInstances), obsolete buckets are destroyed, the grass ring is only moved.
-	 * Manually changeable: the properties above.
+	 * Does nothing (warning) while bBaked. Manually changeable: the properties above.
 	 */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "PS")
 	void Rebuild();
 
 	/**
 	 * Regenerates the scene from an explicit parameter set (keys H, D, W; missing keys take the defaults), e.g. from the panel sliders
-	 * or the tests. Does not change the H / D / W properties (except through Rebuild()). C++ only.
+	 * or the tests. Does not change the H / D / W properties (except through Rebuild()). Does nothing (warning) while bBaked. C++ only.
 	 */
 	void Rebuild(const FPSParams& Params);
 
@@ -172,7 +173,7 @@ public:
 	static FPSSceneActorCommand& BakeHook();
 	static FPSSceneActorCommand& UnbakeHook();
 
-	/** True after Bake: the actor is hidden and does not rebuild in OnConstruction. Set / cleared by the editor module. */
+	/** True after Bake: the actor is hidden, does not rebuild in OnConstruction / BeginPlay, Rebuild() refuses (warning); the panel, R and V are inactive. Set / cleared by the editor module. */
 	UPROPERTY(VisibleAnywhere, Category = "PS|Bake")
 	bool bBaked = false;
 
@@ -218,8 +219,13 @@ protected:
 	/** Rebuilds when bAutoRebuild is on and the parameters or components changed since the last Rebuild. Nothing to tune. */
 	virtual void OnConstruction(const FTransform& Transform) override;
 
+	/**
+	 * Safety net for a standalone / cooked game: OnConstruction of a level actor does not run there and the ISM components are transient, so the scene
+	 * would stay empty. Rebuilds once when the actor is not baked, bAutoRebuild is on and no bucket exists yet. Nothing to tune.
+	 */
+	virtual void BeginPlay() override;
+
 private:
-	/** Bucket components by name. */
 	/** Hard references to the meshes and materials (see GetAssets). Empty in the class defaults on purpose: an instance whose map is filled differs from the defaults, so the level saves the references (a map equal to the CDO would not be saved and the cooker would not see it). */
 	UPROPERTY(EditAnywhere, Category = "PS|Assets")
 	TMap<FString, TObjectPtr<UObject>> Assets;

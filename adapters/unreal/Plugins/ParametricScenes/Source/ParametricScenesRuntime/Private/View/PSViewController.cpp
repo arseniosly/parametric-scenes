@@ -31,6 +31,10 @@ namespace
 	// Input assets of the plugin (created by PSMakeAssets). Change together with the commandlet.
 	const TCHAR* const kInputDir = TEXT("/ParametricScenes/Input/");
 
+	// Lens limits of PS_Camera: wide enough for every view (the focal length follows the vertical fov) and the f-stop range of a CineCamera. Manually changeable.
+	constexpr float kMinFocalLengthMm = 1.0f, kMaxFocalLengthMm = 1000.0f;
+	constexpr float kMinFStop = 0.5f, kMaxFStop = 32.0f;
+
 	// Loads an asset of the plugin by short name if the property is still empty.
 	template <typename T>
 	void LoadIfEmpty(TObjectPtr<T>& Ptr, const TCHAR* Name)
@@ -138,10 +142,10 @@ void APSViewController::ConfigureCineCamera(ACineCameraActor* Cam)
 	C->bConstrainAspectRatio = true;
 	C->SetAspectRatio(static_cast<float>(PSConvert::SensorWidthMm / PSConvert::SensorHeightMm));
 	C->FocusSettings.FocusMethod = ECameraFocusMethod::Disable;
-	C->LensSettings.MinFocalLength = 1.0f;
-	C->LensSettings.MaxFocalLength = 1000.0f;
-	C->LensSettings.MinFStop = 0.5f;
-	C->LensSettings.MaxFStop = 32.0f;
+	C->LensSettings.MinFocalLength = kMinFocalLengthMm;
+	C->LensSettings.MaxFocalLength = kMaxFocalLengthMm;
+	C->LensSettings.MinFStop = kMinFStop;
+	C->LensSettings.MaxFStop = kMaxFStop;
 }
 
 // Writes the Roblox state Cur to the camera actor every step: transform and focal length (vertical fov).
@@ -318,10 +322,12 @@ void APSViewController::PlayerCamera()
 	UE_LOG(LogPSView, Display, TEXT("PSView: player camera at %s, vertical fov %.1f (horizontal fov is recomputed every tick from the viewport aspect)"), *T.GetLocation().ToString(), FreeCameraFov);
 }
 
-// Key R: parameters back to the defaults (ParamDef.Default) and Rebuild; the camera is not touched.
+// Key R: parameters back to the defaults (ParamDef.Default) and Rebuild; the camera is not touched. Refused (warning) while the scene is baked.
+// Deliberately NOT throttled (one rebuild per key press, not a slider stream) - see spec section 7.
 void APSViewController::ResetParams()
 {
 	if (!Scene) { UE_LOG(LogPSView, Warning, TEXT("PSView: reset without a scene")); return; }
+	if (Scene->bBaked) { UE_LOG(LogPSView, Warning, TEXT("PSView: reset ignored: the scene is baked (Unbake first)")); return; }
 	const FPSParams D = PSDefaults(PSWell::GetSceneDef());
 	Scene->H = D.FindRef(TEXT("H")); Scene->D = D.FindRef(TEXT("D")); Scene->W = D.FindRef(TEXT("W"));
 	Scene->Rebuild();
@@ -337,12 +343,14 @@ void APSViewController::TogglePreview()
 
 // Preview on: like togglePreview with previewing = true: tweens cleared, spin 0, H/D/W = defaults (also in the scene properties, so that the first fly's shotOf
 // sees the defaults, not the old slider values), the rebuild is asked from the throttle, the script starts at step 0. Manually changeable: nothing here
-// (the script is in PSWellSanctuary.cpp, the numbers in the PS|Preview properties).
+// (the script is in PSWellSanctuary.cpp, the numbers in the PS|Preview properties). Refused (warning) while the scene is baked: the preview would rebuild a
+// picture that is hidden and change the numbers of the panel.
 void APSViewController::StartPreview()
 {
 	if (bPreviewing) return;
 	if (!bStarted) Start();
 	if (!bStarted) { UE_LOG(LogPSView, Warning, TEXT("PSPreview: not started: the controller has no player yet (Start() waits for the player controller), try again")); return; }
+	if (Scene && Scene->bBaked) { UE_LOG(LogPSView, Warning, TEXT("PSPreview: not started: the scene is baked (Unbake first)")); return; }
 	const FPSSceneDef& Def = PSWell::GetSceneDef();
 	const FPSParams D = PSDefaults(Def);
 	bPreviewing = true;

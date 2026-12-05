@@ -1,7 +1,7 @@
 using UnrealBuildTool;
 
 // Build rules of the editor-only module: the PSMakeAssets commandlet (meshes, materials, the Enhanced Input assets IA_PS_* / IMC_PS, the level L_WellSanctuary
-// and AugmentLevel, which adds the T8 actors PS_Camera / PS_ViewController and the GameMode override to an existing level without touching manual edits),
+// and AugmentLevel, which adds the actors PS_Camera / PS_ViewController and the GameMode override to an existing level without touching manual edits),
 // the asset / level tests and Bake (Bake/PSBake.*, console ps.Bake). CinematicCamera is needed for ACineCameraActor, EnhancedInput for the input assets.
 public class ParametricScenesEditor : ModuleRules
 {

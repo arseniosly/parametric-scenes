@@ -1,4 +1,4 @@
-// Size panel of the Unreal adapter (task T9). Counterpart of the ScreenGui panel of adapters/roblox/src/client/main.client.ts
+// Size panel of the Unreal adapter. Counterpart of the ScreenGui panel of adapters/roblox/src/client/main.client.ts
 // (title, statistics line "N parts · X ms[ · PREVIEW]", per parameter: label, value, - / + buttons with step x4) plus a Slider per parameter
 // (docs/ue-port/spec.md sections 2, 4). The UI tree is built in C++ (BuildUI), so the widget works as a bare native class and as the
 // Widget Blueprint WBP_PS_Panel (an empty Blueprint child made by PSMakeAssets). The scene is redrawn through APSSceneActor::Rebuild.
@@ -131,7 +131,7 @@ public:
 	void SetLinks(APSSceneActor* InScene, APSViewController* InController);
 
 	/**
-	 * Sets a parameter from code (the tests, T10 does not use it: the preview tweens live in the controller): value -> clamp to [Min, Max] -> Constrain of the scene (W <= 2*(D/2 - 28.4)) ->
+	 * Sets a parameter from code (the tests; the preview tweens live in the controller and do not use it): value -> clamp to [Min, Max] -> Constrain of the scene (W <= 2*(D/2 - 28.4)) ->
 	 * all sliders / labels refreshed -> the throttle is marked dirty. The rebuild itself happens in TickRebuild. Returns false for an unknown key.
 	 * Not blocked by the preview (the user paths StepParam / UserSetSlider are).
 	 */
@@ -140,13 +140,10 @@ public:
 	/** Current value of a parameter (0 for an unknown key). */
 	double GetParam(const FString& Key) const;
 
-	/** All current values (constrained). */
-	const FPSParams& GetParams() const { return Params; }
-
-	/** Button step: Params[Index] += Sign x Step x ButtonStepFactor, clamped (the sample: clamp(P + sign * step * 4, min, max)). Ignored during the preview. */
+	/** Button step: Params[Index] += Sign x Step x ButtonStepFactor, clamped (the sample: clamp(P + sign * step * 4, min, max)). Ignored during the preview and while the scene is baked. */
 	void StepParam(int32 Index, int32 Sign);
 
-	/** Slider drag: the value is snapped to Min + k x Step and set like SetParam. Ignored (and the slider returned) during the preview. */
+	/** Slider drag: the value is snapped to Min + k x Step and set like SetParam. Ignored (and the slider returned) during the preview and while the scene is baked. */
 	void UserSetSlider(int32 Index, float SliderValue);
 
 	/**
@@ -158,15 +155,15 @@ public:
 	/** Re-reads H / D / W of the scene (after the key R or a rebuild from outside), constrains, refreshes the sliders / labels. */
 	void SyncFromScene();
 
-	/** Statistics text: "N parts · X ms[ · PREVIEW]" from the last Rebuild of the scene and Controller->bPreviewing. */
+	/** Statistics text: "N parts · X ms[ · PREVIEW]" from the last Rebuild of the scene and Controller->bPreviewing; " · BAKED" instead of PREVIEW when Scene->bBaked. */
 	FString MakeStatsText() const;
 
 	// ---- read only (tests)
 
+	/** The - / + buttons: two per parameter in the order minus, plus. */
+	const TArray<TObjectPtr<UPSStepButton>>& GetButtons() const { return Buttons; }
 	/** The sliders in the order of the ParamDefs (one UPSParamSlider per parameter). */
 	const TArray<TObjectPtr<UPSParamSlider>>& GetSliders() const { return Sliders; }
-	/** Copy of the scene parameter definitions the panel was built from. */
-	const TArray<FPSParamDef>& GetDefs() const { return Defs; }
 	/** How many times TickRebuild really rebuilt the scene. */
 	int32 GetRebuildCount() const { return RebuildCount; }
 	/** True while a change waits for the throttle (the dirty flag). */
@@ -191,6 +188,7 @@ private:
 
 	/** Created widgets: sliders (UPSParamSlider), value labels, title, statistics. */
 	UPROPERTY(Transient) TArray<TObjectPtr<UPSParamSlider>> Sliders;
+	UPROPERTY(Transient) TArray<TObjectPtr<UPSStepButton>> Buttons;
 	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> ValueLabels;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> TitleText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> StatsText;
@@ -200,9 +198,15 @@ private:
 	bool bBuilt = false;
 	/** True while RefreshWidgets writes the sliders: the OnValueChanged echo must not reach SetParam (no snapping, no dirty flag). */
 	bool bSyncing = false;
+	/** Last state written by RefreshEnabled (true = sliders and buttons enabled). */
+	bool bControlsEnabled = true;
 
 	/** Sliders and labels from Params. USlider::SetValue DOES broadcast OnValueChanged, so bSyncing is raised meanwhile and UserSetSlider ignores the echo. */
 	void RefreshWidgets();
+	/** True when the scene is baked: the panel is inactive (sliders and buttons disabled, edits ignored, no rebuilds). */
+	bool IsSceneBaked() const;
+	/** Enables / disables the sliders and buttons to match IsSceneBaked (only when the state changed). */
+	void RefreshEnabled();
 	/** Statistics label from MakeStatsText (only when the text changed). */
 	void RefreshStats();
 	/** Clamp + snap + constrain of the values in Params. */

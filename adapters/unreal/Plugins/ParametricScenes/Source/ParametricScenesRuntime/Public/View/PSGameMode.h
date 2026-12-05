@@ -1,6 +1,6 @@
 // Minimal game mode / player controller of the Unreal adapter (docs/ue-port/spec.md section 2): no default pawn, so that in PIE the view is
 // the scripted camera PS_Camera (APSViewController makes it the view target) and the keys 1/2/3/T/P/V/R work. L_WellSanctuary uses it
-// through its World Settings (GameMode Override). The player controller also shows the size panel (task T9) and owns the input mode.
+// through its World Settings (GameMode Override). The player controller also shows the size panel and owns the input mode.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -20,10 +20,10 @@ class PARAMETRICSCENESRUNTIME_API APSPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 public:
-	/** Constructor: bAutoManageActiveCameraTarget = false; PanelClass = /ParametricScenes/UI/WBP_PS_Panel (the native UPSPanelWidget is used if it is missing). */
+	/** Constructor: bAutoManageActiveCameraTarget = false; PanelClass = /ParametricScenes/UI/WBP_PS_Panel (soft fallback; the native UPSPanelWidget is used if everything is missing). */
 	APSPlayerController();
 
-	/** Widget class of the panel. Manually changeable: another Blueprint child of UPSPanelWidget. */
+	/** Soft widget class of the panel: used when the level has no hard PanelWidgetClass. Manually changeable: another Blueprint child of UPSPanelWidget. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel")
 	TSoftClassPtr<UPSPanelWidget> PanelClass;
 
@@ -35,8 +35,14 @@ public:
 	UPROPERTY(Transient, BlueprintReadOnly, Category = "PS|Panel")
 	TObjectPtr<UPSPanelWidget> Panel;
 
-	/** Creates the panel (PanelClass, else the native class), puts it at PanelPosition and switches to the interactive UI mode. Returns the panel. */
+	/** Creates the panel (ResolvePanelClass), puts it at PanelPosition and switches to the interactive UI mode. Returns the panel. */
 	UPSPanelWidget* ShowPanel();
+
+	/**
+	 * Class of the panel: the hard reference APSViewController::PanelWidgetClass of the level (it is what makes the cooker pack WBP_PS_Panel), else the soft
+	 * PanelClass, else the native UPSPanelWidget with a warning. Manually changeable: PanelClass (or the view controller's property).
+	 */
+	TSubclassOf<UPSPanelWidget> ResolvePanelClass() const;
 
 	/**
 	 * true: cursor visible, input mode Game and UI (no mouse lock, the cursor is not hidden while a button is held), the panel takes clicks.

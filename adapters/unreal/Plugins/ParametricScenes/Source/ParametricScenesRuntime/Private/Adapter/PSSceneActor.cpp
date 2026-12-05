@@ -29,6 +29,27 @@ namespace
 	// Shape codes inside the bucket key; templates take kTemplateBase + index of the template id.
 	constexpr int32 kShapeBlock = 0, kShapeCylinder = 1, kShapeBall = 2, kTemplateBase = 3;
 
+	// Bucket key packing (BucketKey): group id, shape code (< kShapeCodeLimit), material (< kMaterialCodeLimit), decor bit, shadow bit. Change the limits only with
+	// the static_asserts below (more templates -> raise kShapeCodeLimit; a 10th material -> raise kMaterialCodeLimit, it is 16 now).
+	constexpr uint64 kShapeCodeLimit = 32, kMaterialCodeLimit = 16, kFlagLimit = 2;
+	static_assert(kTemplateBase < (int32)kShapeCodeLimit, "shape codes do not fit into the bucket key");
+	static_assert((uint64)EPSMaterial::Neon < kMaterialCodeLimit, "materials do not fit into the bucket key (Neon is the last EPSMaterial)");
+
+	// Rough number of buckets of the scene (about 40 at the defaults): only the initial capacity of the containers. Any value works.
+	constexpr int32 kExpectedBuckets = 64;
+
+	// Colour byte -> 0..1 (FColor channels are 0..255). Fixed by the colour format.
+	constexpr double kColorByteMax = 255.0;
+
+	// Alpha of the linear colour of a part (PerInstanceCustomData / CustomPrimitiveData carry RGB only; the alpha is not used). Fixed.
+	constexpr float kOpaqueAlpha = 1.0f;
+
+	// A beam shorter than this (squared, Roblox studs^2) counts as from == to and is skipped (a zero direction would give a NaN rotation). Tunable.
+	constexpr double kMinBeamLengthSq = 1.0e-12;
+
+	// Tolerance, studs, when the scene ground ring is compared with the radii baked into SM_PS_GroundRing. Tunable.
+	constexpr double kGroundRingTolerance = 1.0e-6;
+
 	// Keeps letters, digits and '_' of a name so it is usable inside a component name. No tuning.
 	FString SafeName(const FString& In)
 	{
@@ -76,6 +97,19 @@ namespace
 		case EPSShape::Template: OutShape = PascalCase(Prim.Template); OutMesh = TEXT("SM_PS_") + OutShape; break;
 		default:                 OutShape = TEXT("Block");    OutMesh = TEXT("SM_PS_Cube");     break;
 		}
+	}
+
+	// Linear colour of a part (sRGB -> linear, alpha kOpaqueAlpha): the per-instance data of the ISM buckets and the CPD of a baked actor. No tuning.
+	FLinearColor PartColor(const FPSPrimitive& Prim)
+	{
+		return FLinearColor((float)PSConvert::SRGBToLinear(Prim.Color.X), (float)PSConvert::SRGBToLinear(Prim.Color.Y), (float)PSConvert::SRGBToLinear(Prim.Color.Z), kOpaqueAlpha);
+	}
+
+	// Packs (group id, shape code, material, decor, shadow) into one integer key of the bucket map. The caller keeps ShapeCode < kShapeCodeLimit
+	// (checked in Rebuild). Tunable: the limits above.
+	uint64 BucketKey(int32 GroupId, int32 ShapeCode, EPSMaterial Material, bool bDecor, bool bShadow)
+	{
+		return (((((uint64)GroupId * kShapeCodeLimit + (uint64)ShapeCode) * kMaterialCodeLimit + (uint64)Material) * kFlagLimit + (bDecor ? 1 : 0)) * kFlagLimit) + (bShadow ? 1 : 0);
 	}
 
 	// One bucket collected before the components are touched.
@@ -160,7 +194,7 @@ FPSPartSpec APSSceneActor::DescribePart(const FPSPrimitive& Prim, double ShadowM
 	S.bDecor = Prim.bDecor;
 	S.bCastShadow = CastsShadow(Prim, ShadowMin);
 	S.bCollision = !Prim.bDecor;
-	S.Color = FLinearColor((float)PSConvert::SRGBToLinear(Prim.Color.X), (float)PSConvert::SRGBToLinear(Prim.Color.Y), (float)PSConvert::SRGBToLinear(Prim.Color.Z), 1.0f);
+	S.Color = PartColor(Prim);
 	return S;
 }
 
@@ -198,15 +232,19 @@ FString APSSceneActor::MakeKey() const
 }
 
 // Rebuild in OnConstruction: runs at spawn, level load and after a property change in the details panel (and on a move, where the
-// key is unchanged and the components are alive, so nothing happens). Switch off with bAutoRebuild.
+// key is unchanged and the components are alive, so nothing happens). A baked actor never rebuilds. Switch off with bAutoRebuild.
 void APSSceneActor::OnConstruction(const FTransform& Transform)
 {
 	Super::OnConstruction(Transform);
 	if (IsTemplate() || !GetWorld()) return;
+	if (bBaked)
+	{
 #if WITH_EDITOR
-	// After a level reload a baked source must stay hidden in the editor too (bHidden and the collision flag are saved, the editor-hidden flag is not).
-	if (bBaked) { SetIsTemporarilyHiddenInEditor(true); return; }
+		// After a level reload a baked source must stay hidden in the editor too (bHidden and the collision flag are saved, the editor-hidden flag is not).
+		SetIsTemporarilyHiddenInEditor(true);
 #endif
+		return;
+	}
 	if (!bAutoRebuild) return;
 
 	bool bAlive = Buckets.Num() > 0 && LastKey == MakeKey();
@@ -215,9 +253,27 @@ void APSSceneActor::OnConstruction(const FTransform& Transform)
 	if (!bAlive) Rebuild();
 }
 
-// Rebuild from the properties H, D, W: Constrain, write the constrained W back, then the full Rebuild(Params). Nothing to tune.
+// BeginPlay: the safety net of a standalone / cooked game, where OnConstruction of a placed actor is not run and the transient ISM buckets are absent.
+// Builds the scene once when nothing is baked, bAutoRebuild is on and there are no buckets (in PIE / the editor they already exist and nothing happens).
+// Manually changeable: bAutoRebuild switches the net off.
+void APSSceneActor::BeginPlay()
+{
+	Super::BeginPlay();
+	if (!bBaked && bAutoRebuild && Buckets.Num() == 0)
+	{
+		UE_LOG(LogPSScene, Display, TEXT("BeginPlay: no buckets yet (standalone / cooked game), building the scene"));
+		Rebuild();
+	}
+}
+
+// Rebuild from the properties H, D, W: Constrain, write the constrained W back, then the full Rebuild(Params). Refused (warning) while bBaked. Nothing to tune.
 void APSSceneActor::Rebuild()
 {
+	if (bBaked)
+	{
+		UE_LOG(LogPSScene, Warning, TEXT("Rebuild refused on %s: the scene is baked (Unbake first)"), *GetName());
+		return;
+	}
 	FPSParams P;
 	P.Add(TEXT("H"), H);
 	P.Add(TEXT("D"), D);
@@ -234,6 +290,11 @@ void APSSceneActor::Rebuild()
 void APSSceneActor::Rebuild(const FPSParams& Params)
 {
 	if (IsTemplate() || !GetWorld()) return;
+	if (bBaked)
+	{
+		UE_LOG(LogPSScene, Warning, TEXT("Rebuild(Params) refused on %s: the scene is baked (Unbake first)"), *GetName());
+		return;
+	}
 	const double T0 = FPlatformTime::Seconds();
 
 	// ---- 1. generator (Constrain first, as the scene requires)
@@ -248,22 +309,29 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	TArray<FBucketData> Data;
 	TMap<uint64, int32> KeyToBucket;
 	TMap<FString, int32> GroupIds, TemplateIds;
-	Data.Reserve(64);
-	KeyToBucket.Reserve(64);
+	Data.Reserve(kExpectedBuckets);
+	KeyToBucket.Reserve(kExpectedBuckets);
 	for (const FPSPrimitive& Prim : Out.Prims)
 	{
-		const FPSPartSpec Spec = DescribePart(Prim, ShadowMinSize); // the same rules as Bake (one source of truth)
-		const bool bShadow = Spec.bCastShadow;
+		const bool bShadow = CastsShadow(Prim, ShadowMinSize);
 		int32 ShapeCode = kShapeBlock;
 		if (Prim.Shape == EPSShape::Cylinder) ShapeCode = kShapeCylinder;
 		else if (Prim.Shape == EPSShape::Ball) ShapeCode = kShapeBall;
 		else if (Prim.Shape == EPSShape::Template) ShapeCode = kTemplateBase + TemplateIds.FindOrAdd(Prim.Template, TemplateIds.Num());
+		if (ShapeCode >= (int32)kShapeCodeLimit) // too many template ids for the key packing: would merge unrelated buckets
+		{
+			UE_LOG(LogPSScene, Error, TEXT("template '%s' of part %s: shape code %d does not fit into the bucket key (limit %d), part skipped"), *Prim.Template, *Prim.Group, ShapeCode, (int32)kShapeCodeLimit);
+			continue;
+		}
 		const int32 GroupId = GroupIds.FindOrAdd(Prim.Group, GroupIds.Num());
-		const uint64 Key = (((((uint64)GroupId * 32 + (uint64)ShapeCode) * 16 + (uint64)Prim.Material) * 2 + (Prim.bDecor ? 1 : 0)) * 2) + (bShadow ? 1 : 0);
+		const uint64 Key = BucketKey(GroupId, ShapeCode, Prim.Material, Prim.bDecor, bShadow);
 
 		int32* Found = KeyToBucket.Find(Key);
 		if (!Found)
 		{
+			// The names, mesh, material and flags depend only on the key, so DescribePart (string building) runs once per bucket, not once per part
+			// (measured: it was about a third of the generator-less Rebuild time at 3778 parts). The colour is per part (PartColor).
+			const FPSPartSpec Spec = DescribePart(Prim, ShadowMinSize); // the same rules as Bake (one source of truth)
 			FBucketData B;
 			B.Name = Spec.BucketName;
 			B.MeshName = Spec.MeshName;
@@ -274,9 +342,10 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 		}
 		FBucketData& B = Data[*Found];
 		B.Transforms.Add(PSConvert::ToUETransform(Prim));
-		B.Colors.Add(Spec.Color.R);
-		B.Colors.Add(Spec.Color.G);
-		B.Colors.Add(Spec.Color.B);
+		const FLinearColor Color = PartColor(Prim);
+		B.Colors.Add(Color.R);
+		B.Colors.Add(Color.G);
+		B.Colors.Add(Color.B);
 	}
 
 	// ---- 3. components: reuse (same name = same key), create the missing, destroy the obsolete
@@ -287,7 +356,14 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	{
 		UStaticMesh* Mesh = Cast<UStaticMesh>(GetAssetObject(B.MeshName));
 		UMaterialInterface* Mat = Cast<UMaterialInterface>(GetAssetObject(B.MatName));
-		if (!Mesh || !Mat) continue;
+		if (!Mesh || !Mat) // a bucket without its mesh / material is not drawn: say so, the scene would silently lose these parts
+		{
+			FString Missing;
+			if (!Mesh) Missing = B.MeshName;
+			if (!Mat) Missing += (Missing.IsEmpty() ? TEXT("") : TEXT(" + ")) + B.MatName;
+			UE_LOG(LogPSScene, Error, TEXT("bucket %s skipped (%d parts): %s not loaded (run make_assets.ps1)"), *B.Name, B.Transforms.Num(), *Missing);
+			continue;
+		}
 
 		UInstancedStaticMeshComponent* C = Buckets.FindRef(B.Name);
 		const bool bReuse = IsValid(C) && C->GetOwner() == this && C->GetStaticMesh() == Mesh;
@@ -346,7 +422,7 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	LastGroundCount = GroundComp ? 1 : 0;
 	LastBuildMs = (T1 - T0) * 1000.0;
 	LastRebuildMs = (FPlatformTime::Seconds() - T0) * 1000.0;
-	UE_LOG(LogPSScene, Display, TEXT("Rebuild H=%.0f D=%.0f W=%.0f: %d parts, %d buckets (%d created, %d reused, %d removed), generator %.2f ms, total %.2f ms"),
+	UE_LOG(LogPSScene, Verbose, TEXT("Rebuild H=%.0f D=%.0f W=%.0f: %d parts, %d buckets (%d created, %d reused, %d removed), generator %.2f ms, total %.2f ms"),
 		P.FindRef(TEXT("H")), P.FindRef(TEXT("D")), P.FindRef(TEXT("W")), Parts, Buckets.Num(), Created, Reused, Removed, LastBuildMs, LastRebuildMs);
 }
 
@@ -395,7 +471,7 @@ void APSSceneActor::SyncBeams(const FPSSceneOutput& Out)
 	TArray<const FPSBeam*> Valid;
 	if (bShowBeam)
 		for (const FPSBeam& Bm : Out.Beams)
-			if ((Bm.To - Bm.From).SizeSquared() > 1e-12 && Bm.W1 > 0.0) Valid.Add(&Bm);
+			if ((Bm.To - Bm.From).SizeSquared() > kMinBeamLengthSq && Bm.W1 > 0.0) Valid.Add(&Bm);
 	const int32 N = Valid.Num();
 	for (int32 I = N; I < BeamComps.Num(); I++) KillComp(BeamComps[I]);
 	BeamComps.SetNum(FMath::Min(BeamComps.Num(), N));
@@ -439,10 +515,10 @@ void APSSceneActor::SyncGround(const FPSSceneOutput& Out)
 		return;
 	}
 	const FPSGroundRing& G = Out.Ground.GetValue();
-	if (!FMath::IsNearlyEqual(G.Inner, PSWell::GroundRing::Inner, 1e-6) || !FMath::IsNearlyEqual(G.Outer, PSWell::GroundRing::Outer, 1e-6))
+	if (!FMath::IsNearlyEqual(G.Inner, PSWell::GroundRing::Inner, kGroundRingTolerance) || !FMath::IsNearlyEqual(G.Outer, PSWell::GroundRing::Outer, kGroundRingTolerance))
 		UE_LOG(LogPSScene, Warning, TEXT("ground ring %.3f..%.3f differs from the baked mesh %.3f..%.3f; re-run PSMakeAssets"), G.Inner, G.Outer, PSWell::GroundRing::Inner, PSWell::GroundRing::Outer);
 
-	const FLinearColor Lin(PSConvert::SRGBToLinear(GroundColor.R / 255.0), PSConvert::SRGBToLinear(GroundColor.G / 255.0), PSConvert::SRGBToLinear(GroundColor.B / 255.0));
+	const FLinearColor Lin(PSConvert::SRGBToLinear(GroundColor.R / kColorByteMax), PSConvert::SRGBToLinear(GroundColor.G / kColorByteMax), PSConvert::SRGBToLinear(GroundColor.B / kColorByteMax));
 	if (!IsValid(GroundComp))
 	{
 		UStaticMesh* Mesh = Cast<UStaticMesh>(GetAssetObject(TEXT("SM_PS_GroundRing")));
@@ -459,8 +535,8 @@ void APSSceneActor::SyncGround(const FPSSceneOutput& Out)
 		GroundComp->AddInstance(FTransform::Identity, /*bWorldSpace=*/false);
 		GroundComp->RegisterComponent();
 	}
-	const float Rgb[3] = { Lin.R, Lin.G, Lin.B };
-	GroundComp->SetCustomData(0, MakeArrayView(Rgb, 3), true);
+	const float Rgb[kCustomFloats] = { Lin.R, Lin.G, Lin.B };
+	GroundComp->SetCustomData(0, MakeArrayView(Rgb, kCustomFloats), true);
 	// Height through PSConvert (Roblox up = Y): ToUE(0, G.Y, 0) = (0, 0, G.Y * K).
 	GroundComp->SetRelativeLocation(PSConvert::ToUE(FVector(0.0, G.Y, 0.0)));
 }

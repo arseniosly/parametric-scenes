@@ -1,5 +1,5 @@
 // Camera controller of the Unreal adapter. Counterpart of the camera part of adapters/roblox/src/client/main.client.ts:
-// shotOf, flyTo, playerCamera, ease, the RenderStepped fly / spin block and the keys 1/2/3/T/P/R (V = preview stub, task T10).
+// shotOf, flyTo, playerCamera, ease, the RenderStepped fly / spin block and the keys 1/2/3/T/P/V/R (V = the auto preview, see PSPreview.h).
 // docs/ue-port/spec.md sections 1, 2, 3.
 //
 // ALL camera logic runs in Roblox coordinates (FPSCFrame in studs + vertical fov, like main.client.ts); the only conversion to Unreal
@@ -15,13 +15,14 @@
 #include "PSViewController.generated.h"
 
 class APSSceneActor;
+class UPSPanelWidget;
 class ACineCameraActor;
 class APlayerController;
 class UInputAction;
 class UInputMappingContext;
 struct FInputActionValue;
 
-/** Broadcast after ResetParams (key R) has put H/D/W of the scene back to the defaults: the panel (T9) re-reads its sliders. */
+/** Broadcast after ResetParams (key R) has put H/D/W of the scene back to the defaults: the panel re-reads its sliders. */
 DECLARE_MULTICAST_DELEGATE(FPSOnParamsReset);
 /** Broadcast after a rebuild made by the preview (and by its exit): H/D/W of the scene changed, the panel re-reads its sliders (SyncFromScene). */
 DECLARE_MULTICAST_DELEGATE(FPSOnParamsChanged);
@@ -38,7 +39,7 @@ struct PARAMETRICSCENESRUNTIME_API FPSShot
 /**
  * Views, smooth fly, spin and keys. Placed in L_WellSanctuary (label PS_ViewController); finds the APSSceneActor and the CineCamera
  * PS_Camera of its level (spawns the camera if missing). Ticks in the game; ticks in the editor only when bTickInEditor is on.
- * Input (Enhanced Input, IMC_PS) is bound in the game only: 1 overview, 2 eye, 3 banner, T top, P free camera, V preview (T10), R reset.
+ * Input (Enhanced Input, IMC_PS) is bound in the game only: 1 overview, 2 eye, 3 banner, T top, P free camera, V auto preview, R reset.
  */
 UCLASS(BlueprintType, meta = (DisplayName = "PS View Controller"))
 class PARAMETRICSCENESRUNTIME_API APSViewController : public AActor
@@ -97,9 +98,19 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|View")
 	bool bTickInEditor = false;
 
-	/** True while the auto preview (key V, task T10) runs: keys 1/2/3/T/P/R and the user edits of the panel are ignored then (V still works). Set by StartPreview / StopPreview. */
+	/** True while the auto preview (key V) runs: keys 1/2/3/T/P/R and the user edits of the panel are ignored then (V still works). Set by StartPreview / StopPreview. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadWrite, Category = "PS|View")
 	bool bPreviewing = false;
+
+	// ---- panel
+
+	/**
+	 * Hard reference to the panel Widget Blueprint WBP_PS_Panel. It exists so that a packaged build contains the Blueprint: this actor is saved in the level,
+	 * and the cooker follows the reference (a TSoftClassPtr alone would not pull it into the package). Filled by the PSMakeAssets level step (only when empty,
+	 * a manual choice is never overwritten); APSPlayerController::ShowPanel reads it. Empty = the soft PanelClass of the player controller, then the native class.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel")
+	TSubclassOf<UPSPanelWidget> PanelWidgetClass;
 
 	// ---- input assets (created by the PSMakeAssets commandlet in /ParametricScenes/Input; empty = loaded by path in Start)
 
@@ -112,7 +123,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionPreview;
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionReset;
 
-	// ---- events (the UI of task T9 listens)
+	// ---- events (the size panel listens)
 
 	/** Broadcast by ResetParams (key R) after the rebuild. */
 	FPSOnParamsReset OnParamsReset;
@@ -216,7 +227,7 @@ public:
 	/** Clock of the rebuild throttle, seconds (sum of all Update dts). */
 	double GetClock() const { return Clock; }
 
-	/** Sets the spin speed, rad/s about the world Roblox Y (0 = none); the preview (T10) sets it from the view steps. */
+	/** Sets the spin speed, rad/s about the world Roblox Y (0 = none); the auto preview sets it from the view steps. */
 	void SetSpin(double RadPerSec) { Spin = RadPerSec; }
 
 	/**
@@ -225,7 +236,6 @@ public:
 	 */
 	void Step(double Dt);
 
-	/** Current Roblox camera state (read only; for the tests and the panel). */
 	/** Current Roblox camera state (CFrame + vertical fov); read only, for the tests and the panel. */
 	const FPSShot& GetShot() const { return Cur; }
 	/** True while PS_Camera is the view (false in the free camera mode). */
@@ -240,6 +250,7 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
+	/** Lets the actor tick in the editor viewport (not only in game) when bTickInEditor is on. Manually changeable: the bTickInEditor property (or return true here to always tick). */
 	virtual bool ShouldTickIfViewportsOnly() const override { return bTickInEditor; }
 
 private:
@@ -287,9 +298,9 @@ private:
 	void OnTop(const FInputActionValue&);
 	/** Key P: free camera (PlayerCamera; ignored while bPreviewing). */
 	void OnPlayer(const FInputActionValue&);
-	/** Key V: preview toggle (TogglePreview stub of T10); works also while bPreviewing, like the sample. */
+	/** Key V: preview toggle (TogglePreview); works also while bPreviewing, like the sample; refused while the scene is baked. */
 	void OnPreview(const FInputActionValue&);
-	/** Key R: reset H/D/W to the defaults (ignored while bPreviewing). */
+	/** Key R: reset H/D/W to the defaults (ignored while bPreviewing; refused while the scene is baked). */
 	void OnReset(const FInputActionValue&);
 	/** Sets the horizontal fov of the player camera from the vertical FreeCameraFov and the current viewport aspect (called every tick in the free mode). */
 	void UpdateFreeCameraFov(APlayerController* PC);

@@ -1,4 +1,4 @@
-// Auto-preview script player of the Unreal adapter (task T10). Counterpart of runPreview / tweenParam of
+// Auto-preview script player of the Unreal adapter. Counterpart of runPreview / tweenParam of
 // adapters/roblox/src/client/main.client.ts. No world, no actors and no real clock inside (the only outside call is the pure static APSViewController::Ease): the time is passed to Advance(Dt), so the tests run a
 // whole cycle in microseconds and the controller drives it from Tick. docs/ue-port/spec.md section 8.
 #pragma once

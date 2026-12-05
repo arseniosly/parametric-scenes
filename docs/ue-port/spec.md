@@ -27,6 +27,8 @@
 StaticMeshActor это слишком медленно. Один актор `APSSceneActor`, внутри по одному
 `UInstancedStaticMeshComponent` на корзину (группа × форма × материал × декор), цвет — через
 PerInstanceCustomData. Так же сделан веб-демо (`apps/web`, InstancedMesh по корзинам).
+
+**Замер `Rebuild`** (автотест `ParametricScenes.Actor`, редактор без рендера, Development, повторная перестройка существующих корзин): до правок D120 (2720 деталей) 2.6 мс, D180 H64 W36 (3778) 3.5 мс; `DescribePart` на каждую деталь (строки имени корзины, меша, материала) занимал 1.2–1.7 мс, то есть 30–40 % этого времени. Теперь `DescribePart` вызывается один раз на корзину (ключ корзины определяет все строки), цвет считается на деталь (`PartColor`): 1.4 мс и 1.7 мс. Первая перестройка с созданием render-состояния (смена параметров, 12–23 мс) от этого почти не зависит. Генератор — около 1 мс.
 Для того, кому нужны отдельные объекты, — редакторская команда **Bake**: превращает текущую сцену в
 StaticMeshActor’ы (одна деталь = один актор). Маппинг «Part → StaticMeshActor» выполняется ею.
 
@@ -50,8 +52,8 @@ StaticMeshActor’ы (одна деталь = один актор). Маппин
 | `CastShadow = !decor && max(size) > 2.5` | то же правило, порог 2.5 stud — отдельная корзина |
 | `SpotLight` на невидимом якоре | `USpotLightComponent`: Outer = angle/2, AttenuationRadius = range×28, Intensity = brightness×`KSpot` (по умолчанию `KLightSpotDefault`) |
 | `PointLight` | `UPointLightComponent`: AttenuationRadius = range×28, Intensity = brightness×`KLightPoint` |
-| `Beam` (FaceCamera, прозрачность 1→0.8→0.74→0.92) | `SM_PS_BeamCone` (конус вдоль +X, длина 100 см, диаметр 100·0.3/0.92 у начала и 100 у конца: w0/w1 в сцене постоянно; актор: X = |to−from|·K/100, Y=Z = w1·K/100) + `M_PS_Beam` (additive, unlit, затухание по длине теми же ключами) |
-| `Terrain` кольцо травы | `SM_PS_GroundRing` (кольцо inner..outer, глубина 12). inner = max(R, 90)+T+2.5 всегда 97.5, outer = 258 → меняется только высота `y`: двигаем компонент, не перестраиваем |
+| `Beam` (FaceCamera, прозрачность 1→0.8→0.74→0.92). **Расхождение:** в Roblox луч-плоскость всегда повёрнут к камере (FaceCamera), в UE — неподвижный конус, он выглядит одинаково с любой стороны | `SM_PS_BeamCone` (конус вдоль +X, длина 100 см, диаметр 100·0.3/0.92 у начала и 100 у конца: w0/w1 в сцене постоянно; актор: X = |to−from|·K/100, Y=Z = w1·K/100) + `M_PS_Beam` (additive, unlit, затухание по длине теми же ключами) |
+| `Terrain` кольцо травы. Цвет (106, 127, 63) — **допущение** (в сцене цвета земли нет; это моё предположение о стандартном цвете травы Roblox Terrain, сверить со Studio; меняется в `GroundColor` актора) | `SM_PS_GroundRing` (кольцо inner..outer, глубина 12). inner = max(R, 90)+T+2.5 всегда 97.5, outer = 258 → меняется только высота `y`: двигаем компонент, не перестраиваем |
 | `Workspace.CurrentCamera`, CameraType Scriptable | `ACineCameraActor` `PS_Camera`, им управляет `APSViewController` |
 | `CameraType.Custom` (клавиша P) | `ASpectatorPawn` (создаётся при P, уничтожается при следующем полёте), стартует с текущей позиции камеры; вертикальный fov 70, горизонтальный пересчитывается из аспекта окна каждый тик |
 | `ScreenGui` панель − / + | `WBP_PS_Panel` (UMG): заголовок, строка статистики, на каждый параметр — подпись, значение и **Slider** (min/max/step из `ParamDef`), кнопки − / + с шагом step×4 как в образце |
@@ -108,12 +110,16 @@ adapters/unreal/
     Source/ParametricScenesRuntime/
       Public|Private/Core/       — PSCFrame, PSRng, PSEmitter, PSScene (порт packages/core)
       Public|Private/Scenes/     — PSWellSanctuary (порт packages/scene-well)
-      Public|Private/Adapter/    — PSConvert, APSSceneActor (ISM, свет, луч, земля)
-      Public|Private/View/       — APSViewController (виды, полёт, вращение, превью, клавиши)
-      Public|Private/UI/         — UPSPanelWidget (база для WBP_PS_Panel)
-      Private/Tests/             — Automation-тесты ParametricScenes.*
-    Source/ParametricScenesEditor/ — команда Bake (и только редакторное)
-    Content/Meshes  Materials  UI  Input  Maps
+      Public|Private/Adapter/    — PSConvert, APSSceneActor (ISM, свет, луч, земля); Public/Adapter/PSSceneActorChecks.h — проверки актора, общие для тестов Runtime и Editor
+      Public|Private/View/       — APSViewController (виды, полёт, вращение, клавиши), FPSPreviewPlayer (PSPreview), APSGameMode / APSPlayerController (PSGameMode)
+      Public|Private/UI/         — UPSPanelWidget (база для WBP_PS_Panel), FPSRebuildThrottle (PSRebuildThrottle.h)
+      Public/Tests/              — PSTestUtil.h: поиск и разбор expected.json (общие для тестов обоих модулей)
+      Private/Tests/             — Automation-тесты ParametricScenes.* (Parity.*, Actor, View, Preview, Panel, BakedGuard)
+    Source/ParametricScenesEditor/ — только редакторное
+      Private/Bake/              — PSBake: Bake / Unbake, консоль ps.Bake / ps.Unbake
+      Private/Commandlets/       — PSMakeAssets: меши, материалы, WBP_PS_Panel, IA_PS_* / IMC_PS, уровень
+      Private/Tests/             — Assets, Bake, BakeLevel, ActorLevel
+    Content/Meshes  Materials  UI  Input  Maps  ps_assets.stamp
 ```
 
 Плагин лежит в репозитории; в проект UE подключается junction’ом (`Plugins/ParametricScenes`). Модуль
@@ -171,8 +177,9 @@ adapters/unreal/
   заголовок = `SceneDef.Title` капсом, строка «N parts · X ms[ · PREVIEW]», на параметр — подпись, значение, кнопки − / +, `UPSParamSlider`).
   `WBP_PS_Panel` создаёт командлет `PSMakeAssets` (`FKismetEditorUtilities::CreateBlueprint` + `UWidgetBlueprint`, родитель `UPSPanelWidget`, модуль
   Editor зависит от `UMGEditor`): это **пустой дочерний Blueprint**. Дерево не рисуется в дизайнере, зато цвета / ширина / `RebuildInterval` / `ButtonStepFactor`
-  меняются в Class Defaults, а при желании UI можно доделать руками. Существующий ассет только перекомпилируется. `APSPlayerController::PanelClass` грузит
-  `WBP_PS_Panel_C` по пути, при отсутствии берёт нативный класс (UI тот же).
+  меняются в Class Defaults, а при желании UI можно доделать руками. Существующий ассет только перекомпилируется. Выбор класса (`APSPlayerController::ResolvePanelClass`): (1) **жёсткая ссылка**
+  `APSViewController::PanelWidgetClass` (`TSubclassOf`, лежит в уровне; заполняет `PSMakeAssets` на шаге уровня только в пустое поле, ручной выбор не перезаписывается) — именно она тянет `WBP_PS_Panel` в cook,
+  мягкий путь этого не делает; (2) мягкий `PanelClass` (`TSoftClassPtr`, грузится с диска: редактор / PIE); (3) нативный `UPSPanelWidget` с warning (UI тот же, но без Class Defaults Blueprint).
 - **Значения.** Источник правды — сцена (`APSSceneActor::H/D/W`). Панель держит `Params`: клип в [min, max] -> `Constrain` сцены (W ≤ floor(2·(D/2 − 28.4)))
   **сразу при правке** (образец режет при перестройке; итог тот же, слайдеры не ждут 0.12 с) -> обновляются ВСЕ слайдеры и подписи. Кнопки: `Step × 4` (`ButtonStepFactor`).
   Слайдер: min/max/step из `ParamDef`, перетаскивание округляется до `Min + k·Step`. Во время превью правки пользователя игнорируются (как в образце); `SetParam`
@@ -192,6 +199,8 @@ adapters/unreal/
   `PSWellSanctuary` против `Content/ps_assets.stamp`) или файла нет; иначе повторный запуск не меняет бинарники. Ключи `make_assets.ps1`: `-ForceAssets` (всегда),
   `-WriteStamp` (только записать подпись после правки, не меняющей ассеты). Уровень сохраняется только при реальном добавлении акторов; ошибка компиляции WBP (`BS_Error`) считается ошибкой.
 - **Эхо слайдера.** `USlider::SetValue` вызывает `OnValueChanged`; `RefreshWidgets` поднимает `bSyncing`, и `UserSetSlider` это эхо игнорирует (иначе программное значение снапилось бы и ставило dirty).
+- **Осознанно оставлено.** R (`ResetParams`) делает одну перестройку на нажатие без троттла (это не поток слайдера), а `SetCastShadows` у прожектора берётся из сцены как есть (тени спота включены по данным сцены, не по бюджету).
+- **Запечённая сцена.** При `bBaked` панель неактивна: слайдеры и кнопки `SetIsEnabled(false)`, правки (`StepParam`, `UserSetSlider`) игнорируются, `TickRebuild` не перестраивает и сбрасывает dirty, в статистике «N parts · X ms · BAKED» (вместо PREVIEW). После Unbake всё включается снова (см. §9).
 
 ## 8. Авто-превью (T10) — принятые решения
 
@@ -226,7 +235,9 @@ adapters/unreal/
   Правка в `PSMakeAssetsCommandlet.cpp` (`InstanceColor`) сменила штамп; перегенерированы только `M_PS_Base` и `M_PS_Neon` (родитель тот же путь, поэтому `MI_PS_*`, `M_PS_Beam`, меши и `WBP_PS_Panel` возвращены из git как неизменные по смыслу; штамп дописан `make_assets.ps1 -WriteStamp`). Индекс CPD — одна константа `APSSceneActor::BakeColorPrimitiveIndex` (commandlet, Bake, тест).
 - **Свет, луч, земля.** Отдельные акторы в `ParametricScene/FX`: `Light_0001..` (`ASpotLight`/`APointLight`, значения как в `SyncLights`, Movable), `Beam_0001` (`AStaticMeshActor` + `SM_PS_BeamCone`, один `MID` от `M_PS_Beam` с `BeamColor`, без коллизии и тени), `Ground_0001` (`SM_PS_GroundRing` + `MI_PS_Grass`, цвет через CPD = `GroundColor`, коллизия как у ISM-кольца). Учитываются флаги `bShowLights/Beam/Ground`.
   Z-fighting: трансформ кольца равен ISM (верх = `ground.Y·K`, внутренний радиус 97.5 > R+T); тест по углам ориентированных боксов проверяет, что Floor/Walls/Well/Hoist/Walkway не заходят в объём кольца и грани Gates не лежат в плоскости его верха.
-- **Исходный актор.** Не удаляется: `bBaked = true`, `bAutoRebuild = false` (прежнее значение в `bAutoRebuildBeforeBake`), скрыт в игре (`bHidden`) и в редакторе (`SetIsTemporarilyHiddenInEditor`), коллизия актора выключена. ISM-компоненты transient: после сохранения и перезагрузки уровня у источника нет инстансов, дубля картинки нет. `Unbake` возвращает всё и перестраивает ISM.
+- **Исходный актор.** Не удаляется: `bBaked = true`, `bAutoRebuild = false` (прежнее значение в `bAutoRebuildBeforeBake`), скрыт в игре (`bHidden`) и в редакторе (`SetIsTemporarilyHiddenInEditor`), коллизия актора выключена. ISM-компоненты transient: после сохранения и перезагрузки уровня у источника нет инстансов, дубля картинки нет. `Unbake` возвращает всё и перестраивает ISM БЕЗУСЛОВНО (также при `bAutoRebuild = false`, из текущих H/D/W; сам `bAutoRebuild` возвращается как был). Тест: Bake с `bAutoRebuild = false`, H/D/W поменяны при запекании, после Unbake инстансов столько, сколько деталей в новых H/D/W.
+- **Запечённый источник (`bBaked`).** Картинка — bake-акторы, поэтому источник не рисуется заново: `Rebuild()` и `Rebuild(Params)` ранний return с warning (H/D/W, ISM, статистика не меняются); `OnConstruction` и `BeginPlay` при `bBaked` ничего не строят; клавиша R (`ResetParams`) и V / `ps.Preview` (`StartPreview`, `TogglePreview`) не запускаются и пишут warning; панель неактивна (§7). Тест `ParametricScenes.BakedGuard`.
+- **Standalone / cooked.** В упакованной игре `OnConstruction` размещённого актора не выполняется, а ISM-компоненты transient, поэтому сцена строится ещё и в `APSSceneActor::BeginPlay`: если `!bBaked && bAutoRebuild` и корзин нет — один `Rebuild()`. В PIE / редакторе корзины уже есть, и ничего не происходит. Панель в cook попадает через жёсткую ссылку `APSViewController::PanelWidgetClass` (§7).
 - **Повторный Bake.** Теги `PS_Baked` и `PS_BakeSrc:<имя актора-источника>`; новый Bake удаляет все с этим тегом (в той же транзакции) и создаёт заново, дублей нет.
 - **Вызов.** (1) Кнопки `Bake` / `Unbake` в Details актора (`UFUNCTION(CallInEditor)` на `APSSceneActor`; тело вызывает статический делегат `BakeHook()/UnbakeHook()`, который связывает редакторный модуль при старте, поэтому Editor-код в Runtime не тянется). (2) Консоль `ps.Bake` / `ps.Unbake` (выбранный `APSSceneActor`, иначе единственный в мире редактора). У MCP нет вызова консоли или UFUNCTION, поэтому проверка идёт автотестом `ParametricScenes.BakeLevel` (`GEngine->Exec("ps.Bake")` на открытом L_WellSanctuary, уровень не сохраняется).
 - **Тесты.** `ParametricScenes.Bake` (временный мир EditorPreview): 2720 акторов + 4 FX при умолчаниях; счёт по 12 группам = expected.json; ярлыки, папки, теги; трансформ, меш, материал, коллизия, тень, цвет каждой детали = ISM; свет/луч/земля = рантайм-компоненты; кольцо без клиппинга; повторный Bake при D180 H64 W36 (3778 + 4, заменено 2724, дублей нет) и ещё раз; undo/redo; Unbake; материалы читают CPD. `ParametricScenes.BakeLevel`: консоль в реальном уровне.

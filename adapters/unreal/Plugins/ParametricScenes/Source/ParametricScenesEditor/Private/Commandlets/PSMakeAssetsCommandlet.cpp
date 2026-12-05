@@ -572,7 +572,7 @@ namespace
 		return Errors;
 	}
 
-	// ===================================================== panel widget blueprint (task T9)
+	// ===================================================== panel widget blueprint
 
 	// Folder and name of the panel Widget Blueprint. Change together with APSPlayerController::PanelClass.
 	const TCHAR* const kUIDir = TEXT("/ParametricScenes/UI");
@@ -605,7 +605,7 @@ namespace
 	const TCHAR* const kCameraActorName = TEXT("PS_Camera");
 	const TCHAR* const kViewActorName = TEXT("PS_ViewController");
 
-	// Adds what task T8 needs to a level world, only what is missing (manual edits stay): the CineCamera PS_Camera (configured by
+	// Adds the view actors a level needs (camera, view controller, game mode) to a level world, only what is missing (manual edits stay): the CineCamera PS_Camera (configured by
 	// APSViewController::ConfigureCineCamera: 36 x 20.25 sensor, constrained aspect, no DOF), the APSViewController PS_ViewController (linked to the scene,
 	// the camera and the input assets) and the World Settings GameMode override APSGameMode. Returns false and logs on failure.
 	// bOutChanged (optional) is set when anything was added or linked (the caller saves only then). Manually changeable: the camera start position (spawn line), which game mode is used.
@@ -647,6 +647,13 @@ namespace
 		Fill(Ctrl->MappingContext, GContext);
 		Fill(Ctrl->ActionView1, GActions[0]); Fill(Ctrl->ActionView2, GActions[1]); Fill(Ctrl->ActionView3, GActions[2]); Fill(Ctrl->ActionTop, GActions[3]);
 		Fill(Ctrl->ActionPlayer, GActions[4]); Fill(Ctrl->ActionPreview, GActions[5]); Fill(Ctrl->ActionReset, GActions[6]);
+		// Hard reference to the panel Blueprint class (the cooker follows it from the level, a soft path would leave WBP_PS_Panel out of a package). Only an empty field is filled.
+		if (!Ctrl->PanelWidgetClass)
+		{
+			const FString PanelClassPath = FString::Printf(TEXT("%s/%s.%s_C"), kUIDir, kPanelAssetName, kPanelAssetName);
+			if (UClass* PanelCls = LoadClass<UPSPanelWidget>(nullptr, *PanelClassPath)) { Ctrl->PanelWidgetClass = PanelCls; bChanged = true; }
+			else UE_LOG(LogPSMakeAssets, Warning, TEXT("%s does not load, PanelWidgetClass of the view controller left empty"), *PanelClassPath);
+		}
 		AWorldSettings* WS = World->GetWorldSettings();
 		if (!WS) { UE_LOG(LogPSMakeAssets, Error, TEXT("no World Settings")); return false; }
 		if (!WS->DefaultGameMode) { WS->DefaultGameMode = APSGameMode::StaticClass(); bChanged = true; }
@@ -665,7 +672,7 @@ namespace
 	bool BuildLevelFile(const FString& File);
 	bool AugmentLevel(const FString& File);
 
-	// Opens the existing level file, adds the missing T8 actors (EnsureViewActors) and saves it. Everything else in the level is kept.
+	// Opens the existing level file, adds the missing view actors (EnsureViewActors) and saves it. Everything else in the level is kept.
 	// A copy File.bak is written before the save and removed after a successful one.
 	bool AugmentLevel(const FString& File)
 	{
@@ -708,7 +715,7 @@ namespace
 		bool bHaveBackup = false;
 		if (IFileManager::Get().FileExists(*File))
 		{
-			if (!bForce) { UE_LOG(LogPSMakeAssets, Display, TEXT("level exists, kept: %s (use -ForceLevel to recreate); adding the T8 view actors if missing"), *File); return AugmentLevel(File); }
+			if (!bForce) { UE_LOG(LogPSMakeAssets, Display, TEXT("level exists, kept: %s (use -ForceLevel to recreate); adding the view actors if missing"), *File); return AugmentLevel(File); }
 			IFileManager::Get().Delete(*Backup, false, true, true);
 			if (IFileManager::Get().Move(*Backup, *File) == false) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot move %s to .bak"), *File); return false; }
 			bHaveBackup = true;

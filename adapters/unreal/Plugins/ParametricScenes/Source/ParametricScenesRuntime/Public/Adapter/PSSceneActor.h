@@ -114,15 +114,26 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show", meta = (ClampMin = "0"))
 	double ShadowMinSize = DefaultShadowMinSize;
 
+	/**
+	 * Add the support parts of Adapter/PSFixups.h: a few short wooden parts (2 bars + 2 clamp plates on the Hoist, 2 tie beams on the Walkway) under the free ends that the
+	 * generator leaves hanging in the air. The Roblox scene does not have them. false = exactly the Roblox scene (the generator output, nothing appended). Part of the rebuild key.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
+	bool bAddFixups = true;
+
 	/** Rebuild in OnConstruction / BeginPlay (spawn, load, property change, move). Switch off to rebuild only by hand (Rebuild button). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
 	bool bAutoRebuild = true;
 
 	// ---- statistics of the last Rebuild (read only; used by the tests and by the panel text "N parts - X ms")
 
-	/** Number of primitives drawn (instances in all buckets). */
+	/** Number of primitives drawn (instances in all buckets). Counts the PSFixups parts too: the generator's part count is LastPartCount - LastFixupCount (the number the panel shows is LastPartCount). */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastPartCount = 0;
+
+	/** Support parts (PSFixups) among LastPartCount in the last Rebuild; 0 when bAddFixups is off. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastFixupCount = 0;
 
 	/** Number of ISM buckets alive after the last Rebuild. */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")

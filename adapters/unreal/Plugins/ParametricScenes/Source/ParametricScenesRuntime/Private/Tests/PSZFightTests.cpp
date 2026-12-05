@@ -11,6 +11,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSFixups.h"
 #include "Adapter/PSLayers.h"
 #include "Adapter/PSSceneActor.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -239,7 +240,7 @@ bool FPSZFightTest::RunTest(const FString& Parameters)
 		FPSParams P = PSDefaults(Def);
 		P.Add(TEXT("D"), D);
 		if (Def.Constrain) Def.Constrain(P);
-		const FPSSceneOutput Out = Def.Build(P);
+		const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, Actor->bAddFixups); // generator + the support parts, as the actor draws
 		Actor->Rebuild(P);
 		if (!TestEqual(*(Tag + TEXT(" instances = parts")), Actor->GetInstanceCount(), Out.Prims.Num()) || !Out.Ground.IsSet() || !Actor->GetGround()) continue;
 

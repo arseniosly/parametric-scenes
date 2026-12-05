@@ -1,5 +1,5 @@
 // Tests of APSSceneActor (Adapter/PSSceneActor.h): ParametricScenes.Actor (scratch world; the level test ParametricScenes.ActorLevel is in the editor module, PSLevelTests.cpp).
-// Actor: spawns the actor in a scratch world, Rebuild at defaults (D=120 H=44 W=22: 2720 parts) and at {D:180,H:64,W:36} (3778 parts),
+// Actor: spawns the actor in a scratch world, Rebuild at defaults (D=120 H=44 W=22: 2720 generator parts + 6 PSFixups parts) and at {D:180,H:64,W:36} (3778 + 6 parts),
 // instance count = part count, no NaN, 2 lights / 1 beam / ground at Z = GroundHeight(H) * K, 5 sampled parts of different shapes
 // have the world bounds of the PSConvert transform (1e-2 cm), repeated Rebuild creates / removes no component (reuse), going back to the
 // defaults leaves no obsolete bucket, the grass ring does not touch walls / floor (inner 97.5 > R + T, top = ground.Y).
@@ -7,6 +7,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSFixups.h"
 #include "Adapter/PSLayers.h"
 #include "Adapter/PSSceneActor.h"
 #include "Adapter/PSSceneActorChecks.h"
@@ -52,7 +53,7 @@ int32 PSTest::CheckActor(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 	{
 		const FPSSceneDef& Def = PSWell::GetSceneDef();
 		if (Def.Constrain) Def.Constrain(Params);
-		const FPSSceneOutput Out = Def.Build(Params);
+		const FPSSceneOutput Out = PSFixups::BuildScene(Def, Params, A->bAddFixups); // what the actor draws: generator + the PSFixups support parts
 		const TArray<FTransform> Final = PSLayers::ToUETransforms(Out); // transforms as drawn: PSConvert + the anti z-fighting lift
 		if (ExpectedParts >= 0) T.TestEqual(*(Tag + TEXT(" part count of the scene")), Out.Prims.Num(), ExpectedParts);
 		T.TestEqual(*(Tag + TEXT(" instances = parts")), A->GetInstanceCount(), Out.Prims.Num());
@@ -223,7 +224,7 @@ void PSTest::CheckTraces(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 	const FPSSceneDef& Def = PSWell::GetSceneDef();
 	FPSParams Params = InParams;
 	if (Def.Constrain) Def.Constrain(Params);
-	const FPSSceneOutput Out = Def.Build(Params);
+	const FPSSceneOutput Out = PSFixups::BuildScene(Def, Params, A->bAddFixups); // what the actor draws: generator + the PSFixups support parts
 	const TArray<FTransform> Final = PSLayers::ToUETransforms(Out);
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(PSActorTrace), /*bTraceComplex=*/false);
 
@@ -340,7 +341,7 @@ bool FPSActorTest::RunTest(const FString& Parameters)
 	// 1. Defaults, explicit Rebuild (reuses everything created by OnConstruction).
 	A->Rebuild();
 	// Line traces are NOT run in this scratch world: the ISM physics bodies of a world that never ticks are not created (all traces miss). They are checked in the real level by ParametricScenes.ActorLevel.
-	const int32 Buckets120 = CheckActor(*this, TEXT("[D120 H44 W22]"), A, MakeParams(44, 120, 22), 2720);
+	const int32 Buckets120 = CheckActor(*this, TEXT("[D120 H44 W22]"), A, MakeParams(44, 120, 22), 2720 + PSFixups::kTotalCount);
 	TestEqual(TEXT("[D120] Rebuild after spawn creates nothing"), A->LastBucketsCreated, 0);
 	TestEqual(TEXT("[D120] Rebuild after spawn removes nothing"), A->LastBucketsRemoved, 0);
 	TestEqual(TEXT("[D120] reused = buckets"), A->LastBucketsReused, Buckets120);
@@ -348,7 +349,7 @@ bool FPSActorTest::RunTest(const FString& Parameters)
 
 	// 2. Largest case.
 	A->Rebuild(MakeParams(64, 180, 36));
-	const int32 Buckets180 = CheckActor(*this, TEXT("[D180 H64 W36]"), A, MakeParams(64, 180, 36), 3778);
+	const int32 Buckets180 = CheckActor(*this, TEXT("[D180 H64 W36]"), A, MakeParams(64, 180, 36), 3778 + PSFixups::kTotalCount);
 	AddInfo(FString::Printf(TEXT("buckets: D120 = %s, D180 = %d; D180 rebuild created %d, reused %d, removed %d"), *Dump120, Buckets180, A->LastBucketsCreated, A->LastBucketsReused, A->LastBucketsRemoved));
 
 	// 3. Same params again: every component is reused, none created or removed.
@@ -356,13 +357,13 @@ bool FPSActorTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("repeat: created"), A->LastBucketsCreated, 0);
 	TestEqual(TEXT("repeat: removed"), A->LastBucketsRemoved, 0);
 	TestEqual(TEXT("repeat: reused"), A->LastBucketsReused, Buckets180);
-	TestEqual(TEXT("repeat: instances"), A->GetInstanceCount(), 3778);
+	TestEqual(TEXT("repeat: instances"), A->GetInstanceCount(), 3778 + PSFixups::kTotalCount);
 
 	// 4. Back to the defaults through the properties: obsolete buckets are gone, the count is that of the first build.
 	A->H = 44.0; A->D = 120.0; A->W = 22.0;
 	A->Rebuild();
 	TestEqual(TEXT("back to defaults: buckets"), A->GetBuckets().Num(), Buckets120);
-	TestEqual(TEXT("back to defaults: instances"), A->GetInstanceCount(), 2720);
+	TestEqual(TEXT("back to defaults: instances"), A->GetInstanceCount(), 2720 + PSFixups::kTotalCount);
 
 	// 5. Constrain: W too large for a small courtyard is cut (property written back).
 	A->D = 90.0; A->W = 36.0; A->H = 36.0;
@@ -380,7 +381,7 @@ bool FPSActorTest::RunTest(const FString& Parameters)
 	A->bShowLights = true; A->bShowBeam = true; A->bShowGround = true;
 	A->Rebuild();
 	TestEqual(TEXT("flags on: lights"), A->GetLights().Num(), 2);
-	TestEqual(TEXT("flags on: instances"), A->GetInstanceCount(), 2720);
+	TestEqual(TEXT("flags on: instances"), A->GetInstanceCount(), 2720 + PSFixups::kTotalCount);
 
 	A->Destroy();
 	GEngine->DestroyWorldContext(World);

@@ -6,6 +6,7 @@
 // 4) BeginPlay safety net: an actor without buckets and with bAutoRebuild builds the scene in BeginPlay; a baked one and one with bAutoRebuild off do not.
 #include "Misc/AutomationTest.h"
 
+#include "Adapter/PSFixups.h"
 #include "Adapter/PSSceneActor.h"
 #include "Scenes/PSWellSanctuary.h"
 #include "UI/PSPanelWidget.h"
@@ -20,7 +21,7 @@
 namespace
 {
 	// Parts of the default scene (H 44, D 120, W 22) and of the large one (H 64, D 180, W 36); the same numbers as ParametricScenes.Actor. Change only with the scene.
-	constexpr int32 kDefaultParts = 2720, kLargeParts = 3778;
+	constexpr int32 kDefaultParts = 2720 + PSFixups::kTotalCount, kLargeParts = 3778 + PSFixups::kTotalCount; // generator parts + the PSFixups support parts (bAddFixups default true)
 
 	// Spawns a scene actor without running OnConstruction first (deferred), then finishes it; bAutoRebuild decides whether it draws at once.
 	APSSceneActor* SpawnScene(UWorld* World, bool bAutoRebuild)

@@ -87,6 +87,8 @@ and changing them breaks parity.
 | `APSSceneActor` | `H`, `D`, `W` (PS\|Params) | 44 / 120 / 22 | Scene size, clamped to 36–64 / 90–180 / 12–36 |
 | `APSSceneActor` | `KSpot`, `KPoint` (PS\|Lights) | 5000 / 2000 | Light intensity (cd) per Roblox Brightness unit; calibrate by eye |
 | `APSSceneActor` | `bShowLights`, `bShowBeam`, `bShowGround` (PS\|Show) | true | Show / hide groups of extra actors |
+| `APSSceneActor` | `bAddFixups` (PS\|Show) | true | Adds the support parts of `PSFixups` (8 at the defaults); false = exactly the Roblox scene |
+| `PSFixups` | constants in `PSFixups.cpp` (`kBarThick`, `kCleatLength`, `kTieWidth`, `kTieMaxLen`, ...), `kSeatTol` | see file | Sizes of the support parts and detector limits |
 | `APSSceneActor` | `GroundColor`, `ShadowMinSize` (PS\|Show) | 106,127,63 / 2.5 | Ground colour; shadow threshold (studs) |
 | `APSSceneActor` | `bAutoRebuild` (PS\| `PSConvert` | `kGroundSinkCm` | 11.2 | How far the grass ring is sunk below ground.Y (anti z-fighting, at least 4.2) |
 | `PSLayers` | `kMinGapCm`, `kLayerStepCm` | 1.0 / 4.2 | Visible top faces closer than 1 cm are separated to 4.2 cm (higher part grows up) |
@@ -102,11 +104,11 @@ and changing them breaks parity.
 
 ## Tests
 
-20 automation tests (`ParametricScenes.*`):
+21 automation tests (`ParametricScenes.*`):
 
 | Module | Tests |
 | --- | --- |
-| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail`, `Ends`, `Touch` |
+| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail`, `Ends`, `Touch`, `Fixups` |
 | Editor | `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
 
 Run with the editor open: Window → Developer Tools → Session Frontend → Automation, filter `ParametricScenes`, Run.
@@ -146,3 +148,4 @@ because Node was not installed. The checksum lines match `adapters/roblox/README
 Rebuilds (every 0.12 s while previewing) update the existing ISM buckets in place (`UpdateBucketInPlace`: only changed instances are touched, the render state is not recreated; test `Incremental`).
 Measured with `ps.Preview perf 20` (`-game`, 1280x720, 2720 instances): frame avg 9.4 -> 6.0 ms, max 55 -> 26 ms, frames over 33 ms 48 -> 0, rebuild avg 23.6 -> 11.6 ms; flight without rebuilds: 4.9 ms.
 The camera controller ticks before the player controller (tick prerequisite), so the camera never lags a frame behind.
+- **Support parts (not in Roblox).** The generator leaves free ends hanging: the two Hoist rods and the two inclined Walkway planks (see `docs/ue-port/parity.md`). `PSFixups` (`Adapter/PSFixups.h`) finds such beams by features (group, shape, wood material, size, tilt 20-76 degrees; an end farther than 0.01 stud from every other part), never by index, and appends short wooden parts of the same group: a bar to the post and a clamp plate on the beam for each rod, a tie beam to the wall and a foot plate for each plank (8 parts at the defaults). They are added after `Build`, before conversion, so ISM and Bake show the same parts, and the stats line / `LastPartCount` includes them (`LastFixupCount` is separate). `bAddFixups = false` gives exactly the Roblox scene. `Parity.*` only sees the generator. Test: `ParametricScenes.Fixups` (30 parameter sets: every end touches its support within 0.01 stud, no new coplanar faces, nothing in the court centre or the gate lanes); details: `docs/ue-port/spec.md` section 12.

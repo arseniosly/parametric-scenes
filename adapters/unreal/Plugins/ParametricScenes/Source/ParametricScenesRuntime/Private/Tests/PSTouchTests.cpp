@@ -10,6 +10,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSFixups.h"
 #include "Adapter/PSLayers.h"
 #include "Adapter/PSSceneActor.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -217,7 +218,7 @@ namespace
 		FPSParams P = PSDefaults(Def);
 		P.Add(TEXT("H"), C.H); P.Add(TEXT("D"), C.D); P.Add(TEXT("W"), C.W);
 		if (Def.Constrain) Def.Constrain(P);
-		S.Out = Def.Build(P);
+		S.Out = PSFixups::BuildScene(Def, P, S.Actor->bAddFixups); // generator + the support parts, as the actor draws
 		S.Actor->Rebuild(P);
 		if (S.Actor->GetInstanceCount() != S.Out.Prims.Num()) return false;
 		S.Parts.Reset();

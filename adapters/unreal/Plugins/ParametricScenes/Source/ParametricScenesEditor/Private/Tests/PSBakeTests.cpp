@@ -7,6 +7,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSFixups.h"
 #include "Adapter/PSSceneActor.h"
 #include "Adapter/PSSceneActorChecks.h"
 #include "Engine/Light.h"
@@ -44,7 +45,7 @@ namespace
 	// Colour difference allowed between CustomPrimitiveData and the ISM custom data. Tunable.
 	constexpr double kColorTol = 1e-6;
 	// Expected counts (the reference cases of expected.json): parts at the defaults / at D180 H64 W36, light + beam + ground FX actors, beam + ground (the FX that are static meshes), groups. Change with the scene.
-	constexpr int32 kDefaultParts = 2720, kLargeParts = 3778, kFxActors = 4, kBeamAndGround = 2, kGroupCount = 12;
+	constexpr int32 kDefaultParts = 2720 + PSFixups::kTotalCount, kLargeParts = 3778 + PSFixups::kTotalCount, kFxActors = 4, kBeamAndGround = 2, kGroupCount = 12;
 	// Transform tolerance with a rotated and uniformly scaled source (float precision of ISM instance matrices at 1e4 cm), and its scale. Tunable.
 	constexpr double kRotatedXfTol = 1e-2, kRotatedSourceScale = 1.5;
 
@@ -265,7 +266,7 @@ bool FPSBakeTest::RunTest(const FString& Parameters)
 	{
 		FPSParams P = PSTest::MakeParams(H, D, W);
 		if (Def.Constrain) Def.Constrain(P);
-		return Def.Build(P);
+		return PSFixups::BuildScene(Def, P, true); // as Bake draws it (bAddFixups default)
 	};
 
 	// ---- 1. Bake at the defaults
@@ -276,7 +277,11 @@ bool FPSBakeTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("[D120] part actors = parts (Out)"), R1.Parts, Out.Prims.Num());
 	TestEqual(TEXT("[D120] baked actors with the tag = parts + 4 FX"), CountBaked(World), kDefaultParts + kFxActors);
 	TestEqual(TEXT("[D120] first Bake replaced nothing"), R1.Replaced, 0);
-	for (const TPair<FString, int32>& KV : Expected) TestEqual(*FString::Printf(TEXT("[D120] group %s = expected.json"), *KV.Key), R1.PerGroup.FindRef(KV.Key), KV.Value);
+	for (const TPair<FString, int32>& KV : Expected) // expected.json is the generator (= Roblox); the support parts of PSFixups are added to Hoist and Walkway
+	{
+		const int32 Extra = KV.Key == TEXT("Hoist") ? PSFixups::kHoistCount : (KV.Key == TEXT("Walkway") ? PSFixups::kWalkwayCount : 0);
+		TestEqual(*FString::Printf(TEXT("[D120] group %s = expected.json + fixups"), *KV.Key), R1.PerGroup.FindRef(KV.Key), KV.Value + Extra);
+	}
 	TestEqual(TEXT("[D120] no group besides the 12 expected"), R1.PerGroup.Num(), Expected.Num());
 	CheckParts(*this, TEXT("[D120]"), World, Scene, Out, R1);
 	CheckFx(*this, TEXT("[D120]"), World, Scene, Out, R1);

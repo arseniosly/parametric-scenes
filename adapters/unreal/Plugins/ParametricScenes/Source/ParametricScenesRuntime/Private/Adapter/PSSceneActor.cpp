@@ -3,6 +3,7 @@
 // transforms and lights all go through PSConvert (ToUE, ToUETransform, ToUELight), including the ground ring height.
 #include "Adapter/PSSceneActor.h"
 
+#include "Adapter/PSFixups.h"
 #include "Adapter/PSLayers.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
@@ -313,7 +314,7 @@ int32 APSSceneActor::GetInstanceCount() const
 // Text key of everything that influences the picture; OnConstruction skips a rebuild when it did not change. Nothing to tune.
 FString APSSceneActor::MakeKey() const
 {
-	return FString::Printf(TEXT("%.6f|%.6f|%.6f|%.3f|%.3f|%d%d%d|%08x|%.3f"), H, D, W, KSpot, KPoint, bShowLights, bShowBeam, bShowGround, GroundColor.ToPackedARGB(), ShadowMinSize);
+	return FString::Printf(TEXT("%.6f|%.6f|%.6f|%.3f|%.3f|%d%d%d%d|%08x|%.3f"), H, D, W, KSpot, KPoint, bShowLights, bShowBeam, bShowGround, bAddFixups, GroundColor.ToPackedARGB(), ShadowMinSize);
 }
 
 // Rebuild in OnConstruction: runs at spawn, level load and after a property change in the details panel (and on a move, where the
@@ -387,7 +388,8 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	FPSParams P = PSDefaults(Def);
 	for (const TPair<FString, double>& KV : Params) P.Add(KV.Key, KV.Value);
 	if (Def.Constrain) Def.Constrain(P);
-	const FPSSceneOutput Out = Def.Build(P);
+	PSFixups::FReport FixReport;
+	const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, bAddFixups, &FixReport); // generator + (bAddFixups) the support parts; Bake calls the same function
 	const double T1 = FPlatformTime::Seconds();
 
 	// ---- 1b. final transforms: PSConvert + the anti z-fighting lift of PSLayers (the same function Bake uses, so Bake == ISM)
@@ -521,6 +523,7 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 
 	LastKey = MakeKey();
 	LastPartCount = Parts;
+	LastFixupCount = FixReport.Added;
 	LastBucketCount = Buckets.Num();
 	LastBucketsCreated = Created;
 	LastBucketsReused = Reused;

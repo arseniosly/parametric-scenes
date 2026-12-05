@@ -9,6 +9,11 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
+#include "Components/ButtonSlot.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/SizeBoxSlot.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/SizeBox.h"
@@ -23,36 +28,86 @@ DEFINE_LOG_CATEGORY_STATIC(LogPSPanel, Log, All);
 
 namespace
 {
-	// Text sizes (the sample: title 18 bold, text 15, statistics 13, buttons 20), button side and spacing, slate units. Manually changeable.
-	constexpr int32 kTitleSize = 18;
-	constexpr int32 kTextSize = 15;
-	constexpr int32 kStatsSize = 13;
-	constexpr int32 kButtonTextSize = 20;
-	constexpr float kButtonSide = 32.f;
-	constexpr float kValueWidth = 44.f;
-	constexpr float kPanelPadding = 14.f;
-	constexpr float kRowGap = 8.f;
-	constexpr float kCornerRadius = 8.f;
-	constexpr float kStatsTopPadding = 2.f;      // gap above the statistics line
-	constexpr float kValueRightPadding = 8.f;    // gap between the value label and the - button
-	constexpr float kPlusLeftPadding = 6.f;      // gap between the - and + buttons
-	constexpr float kSliderTopPadding = 4.f;     // gap between the label line and the slider
-	// Unicode: minus sign U+2212 for the button, middle dot U+00B7 in the statistics (the sample uses the same characters).
+	// Unicode: minus sign U+2212 for the button, middle dot U+00B7 in the statistics (the sample uses the same characters). Manually changeable.
 	const TCHAR* const kMinusText = TEXT("−");
 	const TCHAR* const kPlusText = TEXT("+");
 	const TCHAR* const kStatsSeparator = TEXT(" · ");
 
-	// A text block with the given size, colour and weight.
-	UTextBlock* MakeText(UWidgetTree* Tree, const FString& Text, int32 Size, const FLinearColor& Color, bool bBold)
+	// Brightness factors of the button states (Normal x1, Hovered x kHoverBrighten, Pressed x kPressDarken, Disabled alpha kDisabledAlpha). Our addition: Roblox buttons have no
+	// states. Manually changeable.
+	constexpr float kHoverBrighten = 1.35f;
+	constexpr float kPressDarken = 0.75f;
+	constexpr float kDisabledAlpha = 0.45f;
+
+	// A text block: size in Roblox pixels (converted to points by PSPanelStyle::FontSize), colour, weight. Font: the engine's Roboto (Regular / Bold), the closest to Gotham /
+	// GothamBold that ships with Unreal (a difference from the sample, see spec). Manually changeable: the typeface names.
+	UTextBlock* MakeText(UWidgetTree* Tree, const FString& Text, float SizePx, const FLinearColor& Color, bool bBold)
 	{
 		UTextBlock* T = Tree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
 		T->SetText(FText::FromString(Text));
 		FSlateFontInfo Font = T->GetFont();
-		Font.Size = Size;
-		if (bBold) Font.TypefaceFontName = FName(TEXT("Bold"));
+		Font.Size = PSPanelStyle::FontSize(SizePx);
+		Font.TypefaceFontName = FName(bBold ? TEXT("Bold") : TEXT("Regular"));
 		T->SetFont(Font);
 		T->SetColorAndOpacity(FSlateColor(Color));
+		T->SetAutoWrapText(false);
+		T->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis); // a text longer than its column is cut with "..." instead of running into the next column
 		return T;
+	}
+
+	// A fixed cell of the Roblox layout: a canvas child at (X, Y) of size (W, H) that CLIPS its content and centres it vertically (TextLabel default TextYAlignment = Center).
+	// Content wider than the cell never reaches the neighbour column. Manually changeable: the alignment of the content.
+	USizeBox* AddCell(UWidgetTree* Tree, UCanvasPanel* Canvas, UWidget* Content, float X, float Y, float W, float H, EHorizontalAlignment HAlign)
+	{
+		USizeBox* Cell = Tree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		Cell->SetClipping(EWidgetClipping::ClipToBounds);
+		if (USizeBoxSlot* S = Cast<USizeBoxSlot>(Cell->AddChild(Content)))
+		{
+			S->SetHorizontalAlignment(HAlign);
+			S->SetVerticalAlignment(VAlign_Center);
+		}
+		UCanvasPanelSlot* CS = Canvas->AddChildToCanvas(Cell);
+		CS->SetAutoSize(false);
+		CS->SetPosition(FVector2D(X, Y));
+		CS->SetSize(FVector2D(W, H));
+		return Cell;
+	}
+
+	// Rounded box brush of the style: colour, corner radius.
+	FSlateRoundedBoxBrush RoundBrush(const FLinearColor& C, float Radius)
+	{
+		return FSlateRoundedBoxBrush(C, Radius);
+	}
+
+	// A colour scaled in brightness (alpha kept).
+	FLinearColor Scaled(const FLinearColor& C, float F, float Alpha = -1.f)
+	{
+		return FLinearColor(FMath::Min(C.R * F, 1.f), FMath::Min(C.G * F, 1.f), FMath::Min(C.B * F, 1.f), Alpha < 0.f ? C.A : Alpha);
+	}
+
+	// Roblox button look: filled rounded box (UICorner 8), no border; hovered brighter, pressed darker, disabled faded. Padding 0 so the text centres in the 32 x 32 square.
+	FButtonStyle MakeButtonStyle(const FLinearColor& Base)
+	{
+		FButtonStyle St;
+		St.SetNormal(RoundBrush(Base, PSPanelStyle::ButtonCornerRadius));
+		St.SetHovered(RoundBrush(Scaled(Base, kHoverBrighten), PSPanelStyle::ButtonCornerRadius));
+		St.SetPressed(RoundBrush(Scaled(Base, kPressDarken), PSPanelStyle::ButtonCornerRadius));
+		St.SetDisabled(RoundBrush(Scaled(Base, 1.f, kDisabledAlpha), PSPanelStyle::ButtonCornerRadius));
+		St.SetNormalPadding(FMargin(0.f));
+		St.SetPressedPadding(FMargin(0.f));
+		return St;
+	}
+
+	// Thin quiet slider look: a 2-unit bar in the button colour and a small round handle (tinted by SetSliderHandleColor).
+	FSliderStyle MakeSliderStyle(const FLinearColor& Bar)
+	{
+		FSliderStyle St;
+		const FSlateRoundedBoxBrush BarBrush(Bar, PSPanelStyle::SliderBarThickness * 0.5f);
+		const FSlateRoundedBoxBrush Thumb(FLinearColor::White, PSPanelStyle::SliderThumb * 0.5f, FVector2f(PSPanelStyle::SliderThumb, PSPanelStyle::SliderThumb));
+		St.SetNormalBarImage(BarBrush).SetHoveredBarImage(BarBrush).SetDisabledBarImage(BarBrush);
+		St.SetNormalThumbImage(Thumb).SetHoveredThumbImage(Thumb).SetDisabledThumbImage(Thumb);
+		St.SetBarThickness(PSPanelStyle::SliderBarThickness);
+		return St;
 	}
 
 	// Snaps v to Min + k * Step and clamps to [Min, Max].
@@ -96,13 +151,15 @@ UPSPanelWidget::UPSPanelWidget(const FObjectInitializer& ObjectInitializer) : Su
 {
 }
 
-// Builds the tree: SizeBox(width) > Border(rounded, dark) > VerticalBox { title, statistics, per parameter { HBox { label, value, - , + }, slider } }.
-// Slider min / max / step = ParamDef. Manually changeable: layout constants at the top of the file, colours and width on the widget.
+// Builds the tree in the layout of the Roblox ScreenGui (all numbers: PSPanelStyle): SizeBox(width x height) > Border(rounded, dark) > CanvasPanel with absolute cells:
+// title, statistics, and per parameter a row { label, value, - , + } plus our slider in the gap under the row. Every text sits in a clipping cell, so a long label can
+// never run into the value. Slider min / max / step = ParamDef. Manually changeable: PSPanelStyle (header), colours and width on the widget.
 void UPSPanelWidget::BuildUI()
 {
 	if (bBuilt || !WidgetTree) return;
 	bBuilt = true;
 
+	using namespace PSPanelStyle;
 	const FPSSceneDef& Def = PSWell::GetSceneDef();
 	Defs = Def.Params;
 	Params = PSDefaults(Def);
@@ -110,25 +167,22 @@ void UPSPanelWidget::BuildUI()
 	const FLinearColor Stats = FLinearColor::FromSRGBColor(StatsColor);
 	const FLinearColor Btn = FLinearColor::FromSRGBColor(ButtonColor);
 	const FLinearColor Accent = FLinearColor::FromSRGBColor(AccentColor);
+	const float Dx = PanelWidth - Width; // a wider / narrower panel moves the right-hand columns and stretches the label / slider, the left ones stay (Roblox: fixed pixels)
 
 	USizeBox* Root = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PanelRoot"));
 	Root->SetWidthOverride(PanelWidth);
+	Root->SetHeightOverride(PanelHeight(Defs.Num()));
 	UBorder* Back = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PanelBack"));
-	FSlateBrush Brush;
-	Brush.DrawAs = ESlateBrushDrawType::RoundedBox;
-	Brush.OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
-	Brush.OutlineSettings.CornerRadii = FVector4(kCornerRadius, kCornerRadius, kCornerRadius, kCornerRadius);
-	Brush.TintColor = FSlateColor(FLinearColor::FromSRGBColor(BackgroundColor));
-	Back->SetBrush(Brush);
-	Back->SetPadding(FMargin(kPanelPadding));
+	Back->SetBrush(RoundBrush(FLinearColor::FromSRGBColor(BackgroundColor), CornerRadius));
+	Back->SetPadding(FMargin(0.f));
 	Root->AddChild(Back);
-	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("PanelColumn"));
-	Back->SetContent(Column);
+	UCanvasPanel* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("PanelCanvas"));
+	Back->SetContent(Canvas);
 
-	TitleText = MakeText(WidgetTree, Def.Title.ToUpper(), kTitleSize, Text, true);
-	Column->AddChild(TitleText);
-	StatsText = MakeText(WidgetTree, FString(), kStatsSize, Stats, false);
-	Cast<UVerticalBoxSlot>(Column->AddChild(StatsText))->SetPadding(FMargin(0.f, kStatsTopPadding, 0.f, kRowGap));
+	TitleText = MakeText(WidgetTree, Def.Title.ToUpper(), TitleSizePx, Text, true);
+	AddCell(WidgetTree, Canvas, TitleText, PadX, TitleY, PanelWidth - 2.f * PadX, TitleHeight, HAlign_Fill);
+	StatsText = MakeText(WidgetTree, FString(), StatsSizePx, Stats, false);
+	AddCell(WidgetTree, Canvas, StatsText, PadX, StatsY, PanelWidth - 2.f * PadX, StatsHeight, HAlign_Fill);
 
 	Sliders.Reset();
 	Buttons.Reset();
@@ -136,22 +190,12 @@ void UPSPanelWidget::BuildUI()
 	for (int32 I = 0; I < Defs.Num(); I++)
 	{
 		const FPSParamDef& D = Defs[I];
-		UVerticalBox* Row = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-		Cast<UVerticalBoxSlot>(Column->AddChild(Row))->SetPadding(FMargin(0.f, kRowGap, 0.f, 0.f));
-		UHorizontalBox* Line = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass());
-		Row->AddChild(Line);
+		const float Y = FirstRowY + I * RowPitch;
 
-		UTextBlock* Label = MakeText(WidgetTree, D.Label, kTextSize, Text, false);
-		UHorizontalBoxSlot* LS = Cast<UHorizontalBoxSlot>(Line->AddChild(Label));
-		LS->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-		LS->SetVerticalAlignment(VAlign_Center);
+		AddCell(WidgetTree, Canvas, MakeText(WidgetTree, D.Label, TextSizePx, Text, false), PadX, Y, LabelWidth + Dx, RowHeight, HAlign_Fill);
 
-		UTextBlock* Value = MakeText(WidgetTree, FString(), kTextSize, Text, true);
-		Value->SetMinDesiredWidth(kValueWidth);
-		Value->SetJustification(ETextJustify::Right);
-		UHorizontalBoxSlot* VS = Cast<UHorizontalBoxSlot>(Line->AddChild(Value));
-		VS->SetVerticalAlignment(VAlign_Center);
-		VS->SetPadding(FMargin(0.f, 0.f, kValueRightPadding, 0.f));
+		UTextBlock* Value = MakeText(WidgetTree, FString(), ValueSizePx, Text, true);
+		AddCell(WidgetTree, Canvas, Value, ValueX + Dx, Y, ValueWidth, RowHeight, HAlign_Left);
 		ValueLabels.Add(Value);
 
 		for (const int32 Sign : { -1, 1 })
@@ -160,15 +204,20 @@ void UPSPanelWidget::BuildUI()
 			B->ParamIndex = I;
 			B->Sign = Sign;
 			B->Panel = this;
-			B->SetBackgroundColor(Btn);
-			B->AddChild(MakeText(WidgetTree, Sign < 0 ? kMinusText : kPlusText, kButtonTextSize, Text, true));
+			B->SetStyle(MakeButtonStyle(Btn));
+			B->AddChild(MakeText(WidgetTree, Sign < 0 ? kMinusText : kPlusText, ButtonSizePx, Text, true));
+			if (UButtonSlot* BS = Cast<UButtonSlot>(B->GetContentSlot()))
+			{
+				BS->SetHorizontalAlignment(HAlign_Center);
+				BS->SetVerticalAlignment(VAlign_Center);
+				BS->SetPadding(FMargin(0.f));
+			}
 			B->OnClicked.AddDynamic(B, &UPSStepButton::HandleClick);
 			Buttons.Add(B);
-			USizeBox* Side = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
-			Side->SetWidthOverride(kButtonSide);
-			Side->SetHeightOverride(kButtonSide);
-			Side->AddChild(B);
-			Cast<UHorizontalBoxSlot>(Line->AddChild(Side))->SetPadding(FMargin(Sign < 0 ? 0.f : kPlusLeftPadding, 0.f, 0.f, 0.f));
+			UCanvasPanelSlot* CS = Canvas->AddChildToCanvas(B);
+			CS->SetAutoSize(false);
+			CS->SetPosition(FVector2D((Sign < 0 ? MinusX : PlusX) + Dx, Y));
+			CS->SetSize(FVector2D(ButtonSide, ButtonSide));
 		}
 
 		UPSParamSlider* S = WidgetTree->ConstructWidget<UPSParamSlider>(UPSParamSlider::StaticClass());
@@ -179,11 +228,15 @@ void UPSPanelWidget::BuildUI()
 		S->SetStepSize(static_cast<float>(D.Step));
 		S->MouseUsesStep = true; // the mouse drag snaps to the step too (UserSetSlider snaps again for exactness)
 		S->SetValue(static_cast<float>(Params.FindRef(D.Key)));
-		S->SetSliderBarColor(Btn);
+		S->SetWidgetStyle(MakeSliderStyle(Btn));
+		S->SetSliderBarColor(FLinearColor::White);
 		S->SetSliderHandleColor(Accent);
 		S->OnValueChanged.AddDynamic(S, &UPSParamSlider::HandleValue);
-		Cast<UVerticalBoxSlot>(Row->AddChild(S))->SetPadding(FMargin(0.f, kSliderTopPadding, 0.f, 0.f));
 		Sliders.Add(S);
+		UCanvasPanelSlot* SS = Canvas->AddChildToCanvas(S);
+		SS->SetAutoSize(false);
+		SS->SetPosition(FVector2D(PadX, Y + SliderOffsetY));
+		SS->SetSize(FVector2D(PanelWidth - PadX - SliderRightMargin, SliderHeight));
 	}
 
 	WidgetTree->RootWidget = Root;

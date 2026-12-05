@@ -254,7 +254,7 @@ namespace PSBake
 			{
 				if ((B.To - B.From).SizeSquared() <= 1e-12 || B.W1 <= 0.0) continue; // degenerate, as in SyncBeams
 				const FVector A0 = PSConvert::ToUE(B.From), E = PSConvert::ToUE(B.To);
-				const double LenScale = (B.To - B.From).Size() * PSConvert::K / PSConvert::kUnitMeshCm;
+				const double LenScale = (B.To - B.From).Size() * (1.0 + APSSceneActor::kBeamExtendFraction) * PSConvert::K / PSConvert::kUnitMeshCm;
 				const double WScale = B.W1 * PSConvert::K / PSConvert::kUnitMeshCm;
 				const FTransform Xf = FTransform(FRotationMatrix::MakeFromX(E - A0).ToQuat(), A0, FVector(LenScale, WScale, WScale)) * SrcXf;
 				const FString Label = MakeLabel(TEXT("Beam"), ++R.Beams);

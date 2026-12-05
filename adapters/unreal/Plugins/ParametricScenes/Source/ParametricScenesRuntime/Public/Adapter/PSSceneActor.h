@@ -52,6 +52,15 @@ class PARAMETRICSCENESRUNTIME_API APSSceneActor : public AActor
 	GENERATED_BODY()
 
 public:
+	/**
+	 * The beam cone is made LONGER than the Roblox beam by this fraction of |to - from|, along the same axis (from stays, the end moves past `to`). Reason: the cone end is a ring
+	 * perpendicular to a slanted axis, so its upper half would hang in the air about 10 studs above the floor; past `to` the cone sinks into the floor and the well and is cut by
+	 * the geometry. The fade ramp in M_PS_Beam is stretched to match (keys in the commandlet; they follow this constant, then run make_assets.ps1). 0 = exactly the Roblox length.
+	 * The limit is the end of the tail axis: with 0.15 it leaves the well and hangs under the courtyard floor at D = 180 (tail end 11 studs below `to`, floor slab bottom at -0.6 stud);
+	 * the test ParametricScenes.BeamTail finds the largest fraction without such a point (0.103 over the grid H 44 / 64, D 90 / 120 / 180, W 18 / 22 / 36), so 0.10. Manually changeable (keep it <= the test result).
+	 */
+	static constexpr double kBeamExtendFraction = 0.10;
+
 	/** Default of ShadowMinSize: the shadow rule of adapter.ts (part.CastShadow = !decor && max(size) > 2.5). */
 	static constexpr double DefaultShadowMinSize = 2.5;
 
@@ -119,13 +128,24 @@ public:
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastBucketCount = 0;
 
-	/** Buckets created / reused / removed by the last Rebuild (reuse = same key, instances cleared and refilled). */
+	/** Buckets created / reused / removed by the last Rebuild (reuse = same key, instances updated IN PLACE, see LastInstancesMoved). */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastBucketsCreated = 0;
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastBucketsReused = 0;
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastBucketsRemoved = 0;
+
+	/**
+	 * Instances of REUSED buckets changed by the last Rebuild: moved (transform and / or colour differs from the last build), added at the tail, removed from the tail. The
+	 * unchanged ones are not touched at all (no render update, no physics update); the render state of a reused bucket is never recreated (it used to be: Clear + Add + dirty).
+	 */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastInstancesMoved = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastInstancesAdded = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastInstancesRemoved = 0;
 
 	/** Time of Constrain + Build alone, ms. */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
@@ -141,6 +161,13 @@ public:
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	double LastLayersMs = 0.0;
 
+	/** Time of the bucket (components) step of the last Rebuild, ms: the instance updates, without the generator, the layers pass, bucketing and the lights / beam / ground. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	double LastApplyMs = 0.0;
+	/** Time of the lights + beam + ground step of the last Rebuild, ms. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	double LastFxMs = 0.0;
+
 	/** Number of lights / beams / 1 if the ground ring exists after the last Rebuild. */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastLightCount = 0;
@@ -153,7 +180,7 @@ public:
 
 	/**
 	 * Regenerates the scene from H, D, W (Constrain is applied first; the constrained W is written back to the property).
-	 * Same-key buckets are reused (ClearInstances + AddInstances), obsolete buckets are destroyed, the grass ring is only moved.
+	 * Same-key buckets are reused and updated IN PLACE (only the changed instances are written, extra ones removed from the tail, missing ones added; no ClearInstances, no render-state recreation), obsolete buckets are destroyed, the grass ring is only moved.
 	 * Does nothing (warning) while bBaked. Manually changeable: the properties above.
 	 */
 	UFUNCTION(BlueprintCallable, CallInEditor, Category = "PS")
@@ -248,6 +275,16 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UInstancedStaticMeshComponent> GroundComp;
+
+	/** Transforms and colours (3 floats per instance) written to a bucket by the last Rebuild: the incremental update compares the new build against them (the engine hides its own copy). */
+public:
+	struct FBucketCache
+	{
+		TArray<FTransform> Transforms;
+		TArray<float> Colors;
+	};
+private:
+	TMap<FString, FBucketCache> BucketCache;
 
 	/** Key of the parameters of the last Rebuild (H, D, W, KSpot, KPoint, flags, ground colour) - OnConstruction skips identical ones. */
 	FString LastKey;

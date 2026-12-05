@@ -21,8 +21,12 @@
 #include "Engine/Engine.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "HAL/PlatformMisc.h"
+#include "RenderCore.h"
+#include "RHI.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogPSView, Log, All);
+DEFINE_LOG_CATEGORY_STATIC(LogPSPerf, Log, All);
 
 namespace
 {
@@ -34,6 +38,16 @@ namespace
 	// Lens limits of PS_Camera: wide enough for every view (the focal length follows the vertical fov) and the f-stop range of a CineCamera. Manually changeable.
 	constexpr float kMinFocalLengthMm = 1.0f, kMaxFocalLengthMm = 1000.0f;
 	constexpr float kMinFStop = 0.5f, kMaxFStop = 32.0f;
+
+	// Perf run (ps.Preview perf): seconds after the start of the game before the preview starts (the level settles), seconds after the start of the preview that are not
+	// counted (the first rebuilds, shader / mesh warm-up), and the frame-time limits that are counted as hitches (ms). Manually changeable.
+	constexpr double kPerfWarmupSeconds = 3.0;
+	constexpr double kPerfSettleSeconds = 2.0;
+	constexpr float kPerfHitch1Ms = 33.4f, kPerfHitch2Ms = 50.0f;
+
+	// A perf request made by the console before the controller exists / has started (consumed by the first controller Tick).
+	struct FPSPendingPerf { bool bSet = false; double Seconds = 20.0; bool bFlight = false, bQuit = false; };
+	FPSPendingPerf GPendingPerf;
 
 	// Loads an asset of the plugin by short name if the property is still empty.
 	template <typename T>
@@ -48,6 +62,8 @@ APSViewController::APSViewController()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = true;
+	// The camera is moved here, so this actor must tick BEFORE the player controller updates its camera manager (both tick in the default group TG_PrePhysics; without an order the camera shows the
+	// previous frame at random, which looks like stutter while it flies). The order itself (player controller after this actor) is set in Start.
 	SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
 	FreePawnClass = ASpectatorPawn::StaticClass();
 }
@@ -200,6 +216,7 @@ void APSViewController::Start()
 	if (APlayerController* PC = GetPC())
 	{
 		SetupInput(PC);
+		PC->AddTickPrerequisiteActor(this); // the controller (camera pose) ticks first, then the player controller updates the camera manager from it
 		if (Camera) PC->SetViewTargetWithBlend(Camera, 0.f);
 	}
 	FlyTo(StartView, StartFlyDuration);
@@ -216,14 +233,24 @@ void APSViewController::BeginPlay()
 	Start();
 }
 
+// EndPlay: removes the tick order set in Start (the player controller no longer waits for this actor, which is going away). Nothing to tune.
+void APSViewController::EndPlay(const EEndPlayReason::Type Reason)
+{
+	if (bStarted)
+		if (APlayerController* PC = GetPC()) PC->RemoveTickPrerequisiteActor(this);
+	Super::EndPlay(Reason);
+}
+
 // Tick: Step(dt). In the editor (bTickInEditor) Start() runs on the first tick. Nothing to tune.
 void APSViewController::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	if (!bStarted) Start();
 	if (!bStarted) return;
+	if (GPendingPerf.bSet) { GPendingPerf.bSet = false; BeginPerfRun(GPendingPerf.Seconds, GPendingPerf.bFlight, GPendingPerf.bQuit); }
 	if (!bScripted) UpdateFreeCameraFov(GetPC()); // the window can be resized: keep the vertical fov at FreeCameraFov
 	Update(DeltaSeconds);
+	if (bPerfActive) TickPerf();
 }
 
 // Horizontal fov for the viewport aspect so that the VERTICAL fov is always FreeCameraFov (Roblox FieldOfView is vertical, UE's is horizontal).
@@ -369,6 +396,13 @@ void APSViewController::StartPreview()
 void APSViewController::StopPreview()
 {
 	if (!bPreviewing) return;
+	// A perf run ends with the preview: a manual stop (key V, ps.Preview off, the panel) during the recording logs what was measured so far; during the warmup it cancels the run.
+	if (bPerfActive)
+	{
+		if (bPerfRecording) { FinishPerf(); return; } // FinishPerf clears bPerfActive and calls StopPreview again
+		bPerfActive = false; bDebugSkipRebuild = false;
+		UE_LOG(LogPSPerf, Warning, TEXT("perf: the preview was stopped during the warmup, run cancelled"));
+	}
 	Player.Stop();
 	FPSParams Final = Player.P;
 	const double Step = FMath::Max(PreviewRoundStep, PSPreviewConst::MinRoundStep);
@@ -385,6 +419,70 @@ void APSViewController::StopPreview()
 		Final.FindRef(TEXT("W")), *PreviewExitView.ToString(), PreviewRebuilds);
 }
 
+// Starts a perf run (see the header). The preview starts after kPerfWarmupSeconds; the first kPerfSettleSeconds of it are not counted. Manually changeable: the arguments.
+void APSViewController::BeginPerfRun(double Seconds, bool bFlightOnly, bool bQuit)
+{
+	if (bPerfActive) return;
+	bPerfActive = true; bPerfRecording = false;
+	bPerfFlight = bFlightOnly; bPerfQuit = bQuit;
+	PerfSeconds = Seconds;
+	PerfWallStart = FPlatformTime::Seconds();
+	PerfLastWall = PerfWallStart;
+	PerfFrameMs.Reset(); PerfRebuildMs.Reset(); PerfGenMs.Reset(); PerfGameMs.Reset(); PerfRenderMs.Reset(); PerfGpuMs.Reset(); PerfApplyMs.Reset(); PerfFxMs.Reset(); PerfLayersMs.Reset();
+	UE_LOG(LogPSPerf, Display, TEXT("perf: run requested: %.1f s, %s, warmup %.1f s, settle %.1f s"), Seconds, bFlightOnly ? TEXT("flight only (no rebuilds)") : TEXT("with rebuilds"), kPerfWarmupSeconds, kPerfSettleSeconds);
+}
+
+// Per-frame part of the perf run: wall time since the previous frame; after the warmup the preview starts; after the settle time every frame is recorded together with the
+// thread times of the engine (game / render / GPU, ms, as `stat unit` shows them) until PerfSeconds have passed. Nothing to tune (see the kPerf* numbers).
+void APSViewController::TickPerf()
+{
+	const double Now = FPlatformTime::Seconds();
+	const double FrameMs = (Now - PerfLastWall) * 1000.0;
+	PerfLastWall = Now;
+	const double Since = Now - PerfWallStart;
+	if (!bPerfRecording)
+	{
+		if (!bPreviewing && Since >= kPerfWarmupSeconds)
+		{
+			bDebugSkipRebuild = bPerfFlight;
+			StartPreview();
+			PerfWallStart = Now; // the clock of the run restarts with the preview
+			if (!bPreviewing) { UE_LOG(LogPSPerf, Warning, TEXT("perf: the preview did not start, run cancelled")); bPerfActive = false; bDebugSkipRebuild = false; }
+		}
+		else if (bPreviewing && Since >= kPerfSettleSeconds) { bPerfRecording = true; PerfWallStart = Now; }
+		return;
+	}
+	PerfFrameMs.Add(static_cast<float>(FrameMs));
+	PerfGameMs.Add(static_cast<float>(FPlatformTime::ToMilliseconds(GGameThreadTime)));
+	PerfRenderMs.Add(static_cast<float>(FPlatformTime::ToMilliseconds(GRenderThreadTime)));
+	PerfGpuMs.Add(static_cast<float>(FPlatformTime::ToMilliseconds(RHIGetGPUFrameCycles())));
+	if (Since >= PerfSeconds) FinishPerf();
+}
+
+// Logs the summary (avg / max / p99 of the frame, hitch counts, rebuild avg / max, thread times) and stops the preview; quits the game when asked.
+void APSViewController::FinishPerf()
+{
+	const auto Stats = [](const TArray<float>& A, double& Avg, double& Max, double& P99)
+	{
+		Avg = Max = P99 = 0.0;
+		if (A.Num() == 0) return;
+		TArray<float> S = A; S.Sort();
+		double Sum = 0.0; for (const float V : S) Sum += V;
+		Avg = Sum / S.Num(); Max = S.Last(); P99 = S[FMath::Min(S.Num() - 1, FMath::FloorToInt(S.Num() * 0.99))];
+	};
+	double FA, FM, FP, RA, RM, RP, GA, GM, GP, DA, DM, DP, TA, TM, TP, PA, PM, PP, AA, AM, AP, XA, XM, XP, LA, LM, LP;
+	Stats(PerfFrameMs, FA, FM, FP); Stats(PerfRebuildMs, RA, RM, RP); Stats(PerfGenMs, GA, GM, GP);
+	Stats(PerfGameMs, DA, DM, DP); Stats(PerfRenderMs, TA, TM, TP); Stats(PerfGpuMs, PA, PM, PP); Stats(PerfApplyMs, AA, AM, AP); Stats(PerfFxMs, XA, XM, XP); Stats(PerfLayersMs, LA, LM, LP);
+	int32 Over1 = 0, Over2 = 0;
+	for (const float V : PerfFrameMs) { if (V > kPerfHitch1Ms) Over1++; if (V > kPerfHitch2Ms) Over2++; }
+	UE_LOG(LogPSPerf, Display, TEXT("perf RESULT mode=%s: %d frames in %.1f s%s; frame ms avg %.2f (%.1f fps) p99 %.2f max %.2f; frames > %.0f ms: %d, > %.0f ms: %d; rebuilds %d: total ms avg %.2f max %.2f, generator ms avg %.2f, layers %.2f, instance apply %.2f (max %.2f), lights+beam+ground %.2f; thread ms avg/max game %.2f/%.2f render %.2f/%.2f gpu %.2f/%.2f; instances %d"),
+		bPerfFlight ? TEXT("flight") : TEXT("rebuild"), PerfFrameMs.Num(), FPlatformTime::Seconds() - PerfWallStart, (FPlatformTime::Seconds() - PerfWallStart) < PerfSeconds - 0.5 ? TEXT(" (stopped early)") : TEXT(""), FA, FA > 0.0 ? 1000.0 / FA : 0.0, FP, FM, kPerfHitch1Ms, Over1, kPerfHitch2Ms, Over2,
+		PerfRebuildMs.Num(), RA, RM, GA, LA, AA, AM, XA, DA, DM, TA, TM, PA, PM, Scene ? Scene->GetInstanceCount() : 0);
+	bPerfActive = false; bPerfRecording = false; bDebugSkipRebuild = false;
+	StopPreview();
+	if (bPerfQuit) FPlatformMisc::RequestExit(false);
+}
+
 // The throttle step: Now = Clock; when due (dirty and Now - last > interval) the player values go to the scene, Rebuild constrains and draws, the constrained W is written back
 // to the player (in the sample constrain(P) changes P in place), the panel is told. Without a scene the dirty flag is kept. Manually changeable: PreviewRebuildInterval.
 void APSViewController::TickPreviewRebuild()
@@ -396,9 +494,11 @@ void APSViewController::TickPreviewRebuild()
 	// While the preview runs the tween values are the source; after the exit the scene already holds the rounded values (StopPreview), a user edit made since then is kept.
 	if (bPreviewing) { Scene->H = Player.P.FindRef(TEXT("H")); Scene->D = Player.P.FindRef(TEXT("D")); Scene->W = Player.P.FindRef(TEXT("W")); }
 	const int32 Stride = FMath::Max(PreviewRebuildStride, 1);
-	if (PreviewRebuilds % Stride == 0)
+	if (!bDebugSkipRebuild && PreviewRebuilds % Stride == 0)
 	{
+		const double R0 = FPlatformTime::Seconds();
 		Scene->Rebuild();
+		if (bPerfRecording) { PerfRebuildMs.Add(static_cast<float>((FPlatformTime::Seconds() - R0) * 1000.0)); PerfGenMs.Add(static_cast<float>(Scene->LastBuildMs)); PerfApplyMs.Add(static_cast<float>(Scene->LastApplyMs)); PerfFxMs.Add(static_cast<float>(Scene->LastFxMs)); PerfLayersMs.Add(static_cast<float>(Scene->LastLayersMs)); }
 		PreviewRealRebuilds++;
 	}
 	else // stride > 1 (sim): no heavy rebuild, but the same constrain and write-back as Rebuild does
@@ -542,6 +642,14 @@ namespace
 	void RunPreviewCommand(const TArray<FString>& Args, UWorld* World)
 	{
 		APSViewController* C = FindGameController(World);
+		if (!C && Args.Num() > 0 && Args[0].ToLower() == TEXT("perf")) // from -ExecCmds the controller may not exist yet: the request waits for its first Tick
+		{
+			GPendingPerf.bSet = true;
+			GPendingPerf.Seconds = Args.Num() > 1 ? FMath::Max(FCString::Atod(*Args[1]), 1.0) : 20.0;
+			GPendingPerf.bFlight = GPendingPerf.bQuit = false;
+			for (int32 I = 2; I < Args.Num(); I++) { if (Args[I].ToLower() == TEXT("flight")) GPendingPerf.bFlight = true; else if (Args[I].ToLower() == TEXT("quit")) GPendingPerf.bQuit = true; }
+			return;
+		}
 		if (!C) { UE_LOG(LogPSView, Warning, TEXT("ps.Preview: no APSViewController in a game world (start PIE first)")); return; }
 		const FString Cmd = Args.Num() > 0 ? Args[0].ToLower() : TEXT("toggle");
 		if (Cmd == TEXT("on")) C->StartPreview();
@@ -554,10 +662,17 @@ namespace
 				C->GetPreviewRebuildCount(), P.P.FindRef(TEXT("H")), P.P.FindRef(TEXT("D")), P.P.FindRef(TEXT("W")), C->GetSpin());
 		}
 		else if (Cmd == TEXT("sim")) RunSim(C, Args);
+		else if (Cmd == TEXT("perf")) // ps.Preview perf <seconds> [flight] [quit]
+		{
+			const double Sec = Args.Num() > 1 ? FMath::Max(FCString::Atod(*Args[1]), 1.0) : 20.0;
+			bool bFlight = false, bQuit = false;
+			for (int32 I = 2; I < Args.Num(); I++) { if (Args[I].ToLower() == TEXT("flight")) bFlight = true; else if (Args[I].ToLower() == TEXT("quit")) bQuit = true; }
+			C->BeginPerfRun(Sec, bFlight, bQuit);
+		}
 		else UE_LOG(LogPSView, Warning, TEXT("ps.Preview: unknown argument '%s' (on | off | toggle | status | sim <seconds> [dt])"), *Cmd);
 	}
 
 	FAutoConsoleCommandWithWorldAndArgs GPSPreviewCommand(TEXT("ps.Preview"),
-		TEXT("Auto preview of the parametric scene (same as the key V). ps.Preview [on|off|toggle|status|sim <seconds> [dt]]; sim runs the script in virtual time and logs it. Game / PIE only."),
+		TEXT("Auto preview of the parametric scene (same as the key V). ps.Preview [on|off|toggle|status|sim <seconds> [dt]|perf <seconds> [flight] [quit]]; perf measures real frame times; sim runs the script in virtual time and logs it. Game / PIE only."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunPreviewCommand));
 }

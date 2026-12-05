@@ -58,11 +58,16 @@
 #include "Factories/MaterialInstanceConstantFactoryNew.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionComponentMask.h"
+#include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionPerInstanceCustomData.h"
+#include "Materials/MaterialExpressionPixelNormalWS.h"
+#include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionSaturate.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSubtract.h"
@@ -120,12 +125,16 @@ namespace
 	// UV tiling of the ring top, cm per UV unit.
 	constexpr double kRingUvCm = 100.0;
 
-	// Beam opacity along the length (UV.x -> 1 - Roblox Beam transparency): keys (u, opacity). Roblox 1 -> 0.8 -> 0.74 -> 0.92.
+	// Beam opacity along the length (UV.x -> 1 - Roblox Beam transparency): keys (u, opacity). Roblox: 0 -> 0.2 (u .25) -> 0.26 (u .85) -> 0.08 (u 1). The cone is APSSceneActor::kBeamExtendFraction (0.10) longer than the Roblox beam, so the Roblox u is divided by 1.10 (u' = u / 1.10: .25 -> .227, .85 -> .773, 1 -> .909): the part of the cone that is the Roblox beam gets exactly the Roblox opacities, the Roblox end (u' .909) is 0.08, and the extra tail fades from 0.08 to 0 at u' = 1 (it sinks into the floor). Change these keys together with kBeamExtendFraction.
 	struct FPSBeamKey { double U; double V; };
-	constexpr FPSBeamKey kBeamKeys[4] = { { 0.0, 0.0 }, { 0.25, 0.2 }, { 0.85, 0.26 }, { 1.0, 0.08 } };
+	// Roblox keys (u, opacity) squeezed by the stretch of the cone: u' = u / (1 + kBeamExtendFraction).
+	constexpr double kBeamStretch = 1.0 + APSSceneActor::kBeamExtendFraction;
+	constexpr FPSBeamKey kBeamKeys[5] = { { 0.0, 0.0 }, { 0.25 / kBeamStretch, 0.2 }, { 0.85 / kBeamStretch, 0.26 }, { 1.0 / kBeamStretch, 0.08 }, { 1.0, 0.0 } };
 	// Default beam colour (linear) and emissive multiplier of M_PS_Beam; the scene actor overrides the colour per beam.
 	const FLinearColor kBeamDefaultColor(1.0f, 0.85f, 0.55f, 1.0f);
 	constexpr float kBeamEmissiveStrength = 1.0f;
+	// Edge softening of M_PS_Beam (the substitute for Roblox FaceCamera): opacity is multiplied by pow(Facing, kBeamEdgePower), Facing = |normal . view|. 0 = off (hard edge).
+	constexpr float kBeamEdgePower = 1.5f;
 
 	// Neon: emissive multiplier over the instance colour (1 = colour as is; Bloom does the rest). Raise for stronger glow.
 	constexpr float kNeonEmissiveStrength = 2.0f;
@@ -949,7 +958,7 @@ namespace
 		}
 
 		// M_PS_Beam: translucent, additive, unlit, two-sided. Opacity = piecewise-linear curve of UV.x through kBeamKeys
-		// (sum of saturated ramps), Emissive = BeamColor * EmissiveStrength. Changeable: kBeamKeys, kBeamDefaultColor.
+		// (sum of saturated ramps; Roblox end = 0.08, tail to 0), Emissive = BeamColor * EmissiveStrength. Changeable: kBeamKeys, kBeamDefaultColor.
 		void MakeBeam()
 		{
 			BeamMaterial = PrepareMaterial(TEXT("M_PS_Beam"));
@@ -967,7 +976,7 @@ namespace
 			U->R = true; U->G = false; U->B = false; U->A = false;
 
 			UMaterialExpression* Sum = nullptr;
-			for (int32 I = 1; I < 4; I++)
+			for (int32 I = 1; I < 5; I++)
 			{
 				UMaterialExpression* Term = RampTerm(M, U, kBeamKeys[I - 1].U, kBeamKeys[I].U, kBeamKeys[I].V - kBeamKeys[I - 1].V, 150 * I);
 				if (!Sum) { Sum = Term; continue; }
@@ -976,7 +985,26 @@ namespace
 				Add->B.Connect(0, Term);
 				Sum = Add;
 			}
-			UMaterialEditingLibrary::ConnectMaterialProperty(Sum, TEXT(""), MP_Opacity);
+			// Soft edge: the Roblox beam is a flat ribbon that always faces the camera (FaceCamera); this cone has no such thing, so its silhouette would be a hard line.
+			// Facing = |dot(surface normal, direction to the camera)|: 1 where the cone faces the viewer (centre of the shaft), 0 at the silhouette. Opacity = ramp * pow(Facing, EdgeFadePower)
+			// (EdgeFadePower is a parameter of M_PS_Beam: 0 = no softening / the old hard edge, bigger = softer, narrower looking shaft). Changeable: kBeamEdgePower.
+			UMaterialExpressionPixelNormalWS* Normal = Node<UMaterialExpressionPixelNormalWS>(M, -1100, 450);
+			UMaterialExpressionCameraVectorWS* View = Node<UMaterialExpressionCameraVectorWS>(M, -1100, 580);
+			UMaterialExpressionDotProduct* Dot = Node<UMaterialExpressionDotProduct>(M, -900, 500);
+			Dot->A.Connect(0, Normal);
+			Dot->B.Connect(0, View);
+			UMaterialExpressionAbs* AbsDot = Node<UMaterialExpressionAbs>(M, -750, 500);
+			AbsDot->Input.Connect(0, Dot);
+			UMaterialExpressionSaturate* Facing = Node<UMaterialExpressionSaturate>(M, -600, 500);
+			Facing->Input.Connect(0, AbsDot);
+			UMaterialExpression* EdgePower = Scalar(M, TEXT("EdgeFadePower"), kBeamEdgePower, -600, 580);
+			UMaterialExpressionPower* Soft = Node<UMaterialExpressionPower>(M, -450, 500);
+			Soft->Base.Connect(0, Facing);
+			Soft->Exponent.Connect(0, EdgePower);
+			UMaterialExpressionMultiply* Opacity = Node<UMaterialExpressionMultiply>(M, -250, 400);
+			Opacity->A.Connect(0, Sum);
+			Opacity->B.Connect(0, Soft);
+			UMaterialEditingLibrary::ConnectMaterialProperty(Opacity, TEXT(""), MP_Opacity);
 
 			UMaterialExpressionVectorParameter* Color = Node<UMaterialExpressionVectorParameter>(M, -600, 700);
 			Color->ParameterName = TEXT("BeamColor");

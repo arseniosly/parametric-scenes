@@ -139,6 +139,89 @@ namespace
 		return C;
 	}
 
+	// Allowed differences under which an instance counts as UNCHANGED by an incremental update. They are compared against what the last build WROTE to the engine (the cache), per
+	// channel with its own unit: translation in cm (1e-3 cm = 10 micrometres, invisible, but it keeps float noise from touching thousands of instances), rotation as the angle
+	// between the two quaternions in radians (1e-5 rad = 0.0006 degrees), scale as a plain factor (1e-5 of the mesh size). Tunable.
+	constexpr double kMoveToleranceCm = 1.0e-3;
+	constexpr double kRotToleranceRad = 1.0e-5;
+	constexpr double kScaleTolerance = 1.0e-5;
+
+	// True when the new transform differs from the cached one by more than the tolerances above (translation cm, rotation angle, scale - each on its own). Tunable: the three constants.
+	bool TransformChanged(const FTransform& NewX, const FTransform& Cached)
+	{
+		return (NewX.GetTranslation() - Cached.GetTranslation()).GetAbsMax() > kMoveToleranceCm
+			|| NewX.GetRotation().AngularDistance(Cached.GetRotation()) > kRotToleranceRad
+			|| (NewX.GetScale3D() - Cached.GetScale3D()).GetAbsMax() > kScaleTolerance;
+	}
+
+	// Brings the instances of an EXISTING bucket to the new build IN PLACE (no ClearInstances, no render state recreation): the first min(old, new) instances get the new
+	// transform / colour only when it differs from what the engine holds (the Cache), extra instances at the tail are removed, missing ones are added at the tail. The Cache is
+	// updated ONLY for the instances that were really written, so a difference below the tolerance can never add up over many rebuilds. The engine then updates only the
+	// changed instances (instance data manager; bounds and the physics body of an instance are refreshed by BatchUpdateInstancesTransforms itself, a full render-state
+	// recreation is not needed - the test Incremental checks bounds and traces). The result equals a full refill (the test Incremental). Counters: instances moved / added /
+	// removed. Manually changeable: the tolerances above.
+	void UpdateBucketInPlace(UInstancedStaticMeshComponent* C, const TArray<FTransform>& NewX, const TArray<float>& NewColors, APSSceneActor::FBucketCache& Cache,
+		int32& Moved, int32& Added, int32& Removed)
+	{
+		const int32 StartMoved = Moved, StartAdded = Added, StartRemoved = Removed;
+		const int32 N = NewX.Num();
+		const int32 Old = Cache.Transforms.Num();
+		const int32 Common = FMath::Min(N, Old);
+		// Runs of consecutive moved instances go to the engine in ONE batch call (one bounds invalidation and one Modify per run instead of per instance); the cache takes the
+		// new transforms of the run only here, when they are written.
+		int32 RunStart = INDEX_NONE;
+		const auto FlushRun = [&](int32 EndExclusive)
+		{
+			if (RunStart == INDEX_NONE) return;
+			C->BatchUpdateInstancesTransforms(RunStart, TArrayView<const FTransform>(NewX.GetData() + RunStart, EndExclusive - RunStart), /*bWorldSpace=*/false, /*bMarkRenderStateDirty=*/false, /*bTeleport=*/true);
+			for (int32 I = RunStart; I < EndExclusive; I++) Cache.Transforms[I] = NewX[I];
+			RunStart = INDEX_NONE;
+		};
+		for (int32 I = 0; I < Common; I++)
+		{
+			const bool bMoved = TransformChanged(NewX[I], Cache.Transforms[I]);
+			const float* NC = &NewColors[I * kCustomFloats];
+			float* OC = &Cache.Colors[I * kCustomFloats];
+			const bool bColor = NC[0] != OC[0] || NC[1] != OC[1] || NC[2] != OC[2];
+			if (bMoved) { if (RunStart == INDEX_NONE) RunStart = I; }
+			else FlushRun(I);
+			if (bColor)
+			{
+				C->SetCustomData(I, MakeArrayView(NC, kCustomFloats), false);
+				for (int32 K = 0; K < kCustomFloats; K++) OC[K] = NC[K];
+			}
+			if (bMoved || bColor) Moved++;
+		}
+		FlushRun(Common);
+		if (Old > N)
+		{
+			TArray<int32> Tail; // highest index first: removing from the end never renumbers the instances that stay
+			for (int32 I = Old - 1; I >= N; I--) Tail.Add(I);
+			C->RemoveInstances(Tail, /*bInstanceArrayAlreadySortedInReverseOrder=*/true);
+			Cache.Transforms.SetNum(N);
+			Cache.Colors.SetNum(N * kCustomFloats);
+			Removed += Old - N;
+		}
+		else if (N > Old)
+		{
+			TArray<FTransform> Extra;
+			Extra.Append(NewX.GetData() + Old, N - Old);
+			C->AddInstances(Extra, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/false, /*bUpdateNavigation=*/false);
+			for (int32 I = Old; I < N; I++) C->SetCustomData(I, MakeArrayView(&NewColors[I * kCustomFloats], kCustomFloats), false);
+			Cache.Transforms.Append(Extra);
+			Cache.Colors.Append(NewColors.GetData() + Old * kCustomFloats, (N - Old) * kCustomFloats);
+			Added += N - Old;
+		}
+		// The engine keeps the per-instance data and the physics bodies up to date by itself (the data manager and UpdateInstanceBodyTransform), but the stored bounds of the component are
+		// only recomputed lazily and were found stale after a pure in-place update (test Incremental, culling would use the old size): recompute them and send them to the render thread
+		// (a transform update of the primitive - NOT a render-state recreation). Only when something changed.
+		if (Moved + Added + Removed > StartMoved + StartAdded + StartRemoved)
+		{
+			C->UpdateBounds();
+			C->MarkRenderTransformDirty();
+		}
+	}
+
 	// Destroys a component and frees its name first (a destroyed component keeps its name until GC, which would break NewObject with the same name).
 	void KillComp(UActorComponent* C)
 	{
@@ -357,10 +440,12 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 		B.Colors.Add(Color.B);
 	}
 
+	const double T3 = FPlatformTime::Seconds();
 	// ---- 3. components: reuse (same name = same key), create the missing, destroy the obsolete
 	EnsureAssets();
 	TSet<FString> Used;
 	int32 Created = 0, Reused = 0, Removed = 0, Parts = 0;
+	int32 Moved = 0, AddedInst = 0, RemovedInst = 0; // instance counters of the reused buckets (LastInstancesMoved / Added / Removed)
 	for (FBucketData& B : Data)
 	{
 		UStaticMesh* Mesh = Cast<UStaticMesh>(GetAssetObject(B.MeshName));
@@ -391,17 +476,27 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 			Buckets.Add(B.Name, C);
 			Created++;
 		}
-		else
+		FBucketCache& Cache = BucketCache.FindOrAdd(B.Name);
+		// Reuse = incremental update in place (see UpdateBucketInPlace). The cache must describe exactly what the component holds; if it does not (never in normal use),
+		// the bucket is refilled from scratch like a new one.
+		const bool bInPlace = bReuse && Cache.Transforms.Num() == C->GetInstanceCount() && Cache.Colors.Num() == Cache.Transforms.Num() * kCustomFloats;
+		if (bInPlace)
 		{
-			C->ClearInstances();
+			UpdateBucketInPlace(C, B.Transforms, B.Colors, Cache, Moved, AddedInst, RemovedInst);
 			Reused++;
 		}
-		C->PreAllocateInstancesMemory(B.Transforms.Num());
-		C->AddInstances(B.Transforms, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/false, /*bUpdateNavigation=*/false);
-		for (int32 I = 0; I < B.Transforms.Num(); I++)
-			C->SetCustomData(I, MakeArrayView(&B.Colors[I * kCustomFloats], kCustomFloats), false);
-		if (!bReuse) C->RegisterComponent();
-		else C->MarkRenderStateDirty();
+		else
+		{
+			if (bReuse) { C->ClearInstances(); Reused++; }
+			C->PreAllocateInstancesMemory(B.Transforms.Num());
+			C->AddInstances(B.Transforms, /*bShouldReturnIndices=*/false, /*bWorldSpace=*/false, /*bUpdateNavigation=*/false);
+			for (int32 I = 0; I < B.Transforms.Num(); I++)
+				C->SetCustomData(I, MakeArrayView(&B.Colors[I * kCustomFloats], kCustomFloats), false);
+			Cache.Transforms = B.Transforms;
+			Cache.Colors = B.Colors;
+			if (!bReuse) C->RegisterComponent();
+			else C->MarkRenderStateDirty();
+		}
 		Used.Add(B.Name);
 		Parts += B.Transforms.Num();
 	}
@@ -412,19 +507,26 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	{
 		KillComp(Buckets.FindRef(Name));
 		Buckets.Remove(Name);
+		BucketCache.Remove(Name);
 		Removed++;
 	}
 
+	const double T4 = FPlatformTime::Seconds();
 	// ---- 4. lights, beam, ground
 	SyncLights(Out);
 	SyncBeams(Out);
 	SyncGround(Out);
+	LastApplyMs = (T4 - T3) * 1000.0;
+	LastFxMs = (FPlatformTime::Seconds() - T4) * 1000.0;
 
 	LastKey = MakeKey();
 	LastPartCount = Parts;
 	LastBucketCount = Buckets.Num();
 	LastBucketsCreated = Created;
 	LastBucketsReused = Reused;
+	LastInstancesMoved = Moved;
+	LastInstancesAdded = AddedInst;
+	LastInstancesRemoved = RemovedInst;
 	LastBucketsRemoved = Removed;
 	LastLightCount = LightComps.Num();
 	LastBeamCount = BeamComps.Num();
@@ -503,7 +605,7 @@ void APSSceneActor::SyncBeams(const FPSSceneOutput& Out)
 			if (I < BeamComps.Num()) BeamComps[I] = C; else BeamComps.Add(C);
 		}
 		const FVector A = PSConvert::ToUE(B.From), E = PSConvert::ToUE(B.To);
-		const double LenScale = (B.To - B.From).Size() * PSConvert::K / PSConvert::kUnitMeshCm;
+		const double LenScale = (B.To - B.From).Size() * (1.0 + APSSceneActor::kBeamExtendFraction) * PSConvert::K / PSConvert::kUnitMeshCm;
 		const double WScale = B.W1 * PSConvert::K / PSConvert::kUnitMeshCm;
 		const FQuat Rot = FRotationMatrix::MakeFromX(E - A).ToQuat();
 		C->SetRelativeTransform(FTransform(Rot, A, FVector(LenScale, WScale, WScale)));

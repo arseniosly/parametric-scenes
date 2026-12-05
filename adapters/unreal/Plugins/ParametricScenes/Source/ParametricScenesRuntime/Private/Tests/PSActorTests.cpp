@@ -139,10 +139,10 @@ int32 PSTest::CheckActor(FAutomationTestBase& T, const FString& Tag, APSSceneAct
 		{
 			const FPSBeam& B = Out.Beams[0];
 			const FTransform BT = A->GetBeams()[0]->GetRelativeTransform();
-			const double LenX = (B.To - B.From).Size() * PSConvert::K / 100.0;
+			const double LenX = (B.To - B.From).Size() * (1.0 + APSSceneActor::kBeamExtendFraction) * PSConvert::K / 100.0;
 			const double Wy = B.W1 * PSConvert::K / 100.0;
 			T.TestTrue(*(Tag + TEXT(" beam W0/W1 = 0.3/0.92 (the ratio baked into SM_PS_BeamCone)")), B.W1 > 0.0 && FMath::IsNearlyEqual(B.W0 / B.W1, 0.3 / 0.92, 1e-9));
-			T.TestTrue(*(Tag + TEXT(" beam scale X = |to-from|*K/100")), FMath::IsNearlyEqual(BT.GetScale3D().X, LenX, 1e-6) && FMath::IsNearlyEqual(BT.GetScale3D().Y, Wy, 1e-6) && FMath::IsNearlyEqual(BT.GetScale3D().Z, Wy, 1e-6));
+			T.TestTrue(*(Tag + TEXT(" beam scale X = |to-from|*(1 + kBeamExtendFraction)*K/100")), FMath::IsNearlyEqual(BT.GetScale3D().X, LenX, 1e-6) && FMath::IsNearlyEqual(BT.GetScale3D().Y, Wy, 1e-6) && FMath::IsNearlyEqual(BT.GetScale3D().Z, Wy, 1e-6));
 			T.TestTrue(*(Tag + TEXT(" beam start = ToUE(from)")), BT.GetLocation().Equals(PSConvert::ToUE(B.From), 1e-6));
 			const FVector Axis = BT.GetRotation().GetAxisX();
 			T.TestTrue(*(Tag + TEXT(" beam axis X -> ToUE(to)")), Axis.Equals((PSConvert::ToUE(B.To) - PSConvert::ToUE(B.From)).GetSafeNormal(), 1e-6));

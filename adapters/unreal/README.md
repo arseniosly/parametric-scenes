@@ -59,7 +59,7 @@ Parity with the Roblox adapter is checked against `test/expected.json` (see `doc
 - Keys: `1` overview, `2` eye, `3` banner, `T` top, `P` free camera (mouse look), `V` auto preview on / off, `R` reset (one rebuild per press, not throttled).
   While previewing, keys 1/2/3/T/P/R and panel edits are ignored; `V` always works.
 - Console (PIE for `ps.Preview`, editor world for `ps.Bake` / `ps.Unbake`):
-  - `ps.Preview [on|off|toggle|status|sim <seconds> [dt]]` — without arguments it works like `V`; `sim` runs the script
+  - `ps.Preview [on|off|toggle|status|sim <seconds> [dt]|perf <seconds> [flight] [quit]]` — `perf` measures real frame / rebuild times of the preview (use with `-game ... -ExecCmds="ps.Preview perf 20 quit"`); without arguments it works like `V`; `sim` runs the script
     in virtual time and prints the steps (e.g. `ps.Preview sim` = 128 s, 1/60 s steps).
   - `ps.Bake` / `ps.Unbake` — also available as buttons `Bake` / `Unbake` in the Details panel of the scene actor.
 - Bake replaces the procedural parts with StaticMeshActors in `ParametricScene/<Group>` (labels `<Group>_<NNNN>`),
@@ -106,7 +106,7 @@ and changing them breaks parity.
 
 | Module | Tests |
 | --- | --- |
-| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight` |
+| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail` |
 | Editor | `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
 
 Run with the editor open: Window → Developer Tools → Session Frontend → Automation, filter `ParametricScenes`, Run.
@@ -134,9 +134,15 @@ because Node was not installed. The checksum lines match `adapters/roblox/README
 - **Constrain timing.** W is limited at once when edited in the panel (Roblox limits it on rebuild). The result is the same.
 - **Level.** `ParametricScenes.ActorLevel` saves `L_WellSanctuary`. `make_assets.ps1 -ForceLevel` recreates it.
 - **Bake leftovers.** After Unbake, empty `ParametricScene/...` folders stay in the Outliner until the level is saved.
-- **Panel.** `WBP_PS_Panel` is an empty child Blueprint; the UI is built in C++ (`BuildUI`). It can be edited by hand in the Blueprint.
-- **Beam.** In Roblox the beam is a plane that always faces the camera (`FaceCamera`); in UE it is a fixed cone mesh (`SM_PS_BeamCone`), identical from every side. Deliberate difference.
+- **Panel.** `WBP_PS_Panel` is an empty child Blueprint; the UI is built in C++ (`BuildUI`) with the exact Roblox layout (all numbers in `PSPanelStyle`, `UPSPanelWidget.h`). Differences: Roboto instead of Gotham, font sizes converted px -> points (x 0.75), a thin slider under every row (not in Roblox). Texts are clipped, so a long label never overlaps the value.
+- **Beam.** In Roblox the beam is a plane that always faces the camera (`FaceCamera`); in UE it is a fixed cone mesh (`SM_PS_BeamCone`). Substitutes: the cone is 10 % longer than the Roblox beam past its end (`APSSceneActor::kBeamExtendFraction`; the end ring would otherwise hang in the air above the floor; 10 % is the largest value for which the tail axis stays inside the well or above a floor over the parameter grid, test `BeamTail`), the opacity ramp of `M_PS_Beam` is the Roblox one (0 / 0.2 / 0.26 / 0.08 at the Roblox end, then a tail fading to 0), and the silhouette fades by `|normal . view|^EdgeFadePower` (soft edge)|normal . view|^EdgeFadePower` (soft edge). Deliberate difference.
 - **Ground ring is lower than Roblox terrain.** The Roblox ground is Terrain; in UE it is the mesh `SM_PS_GroundRing`, and every second forest slab (`altTop = 0`) lies exactly in the plane of its top, which flickered from a distance (z-fighting). The ring is sunk by `PSConvert::kGroundSinkCm` = 11.2 cm (0.4 stud, at least one floor-layer step of 4.2 cm; clear of the gate-tunnel faces at ground.Y - 0.25 and - 0.55 stud). A second, generic guard (`PSLayers`, `Adapter/PSLayers.h`) lifts the higher top of a visible pair of horizontal faces closer than 1 cm (one wall part at D=120) by up to 4.2 cm, bottom fixed; `ToUETransforms` feeds both the ISM buckets and Bake. The Roblox-space output (and the checksums) is untouched. Test: `ParametricScenes.ZFight`; reasoning and numbers: `docs/ue-port/spec.md` section 10. Not checked by eye in PIE.
 - **Ground colour is an assumption.** The scene has no ground colour; `GroundColor` (106, 127, 63) is a guess of the default Roblox Terrain grass colour. Check against Studio and change `GroundColor` if it differs.
 - **Standalone game.** The scene is built in `OnConstruction` and, as a safety net, in `BeginPlay` (a placed actor does not run `OnConstruction` in a packaged game and the ISM components are transient). The panel Blueprint is packaged through the hard reference `APSViewController::PanelWidgetClass` (filled by `make_assets.ps1`); without it the native `UPSPanelWidget` is used with a warning.
 - **Deliberate.** `R` rebuilds once per press without the 0.12 s throttle; the spot lights cast shadows as the scene says (`Shadows`).
+
+## Preview performance
+
+Rebuilds (every 0.12 s while previewing) update the existing ISM buckets in place (`UpdateBucketInPlace`: only changed instances are touched, the render state is not recreated; test `Incremental`).
+Measured with `ps.Preview perf 20` (`-game`, 1280x720, 2720 instances): frame avg 9.4 -> 6.0 ms, max 55 -> 26 ms, frames over 33 ms 48 -> 0, rebuild avg 23.6 -> 11.6 ms; flight without rebuilds: 4.9 ms.
+The camera controller ticks before the player controller (tick prerequisite), so the camera never lags a frame behind.

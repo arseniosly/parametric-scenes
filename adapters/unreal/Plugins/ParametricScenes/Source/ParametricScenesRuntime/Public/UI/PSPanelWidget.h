@@ -18,6 +18,51 @@ class UTextBlock;
 class UPSPanelWidget;
 class APSPlayerController;
 
+/**
+ * The look of the panel in ONE place: every number of the ScreenGui of adapters/roblox/src/client/main.client.ts (Roblox pixels = Slate units at UI scale 1; the sources are
+ * quoted per line), the font conversion and the few additions of the Unreal port. Manually changeable: any value (the layout is computed from them). See spec section 7
+ * for the differences from Roblox (font, slider, DPI scale).
+ */
+namespace PSPanelStyle
+{
+	// ---- panel frame (Roblox: Frame Position (0,16,0,16), Size (0,300,0, 64 + params * 44), UICorner default 8 px)
+	constexpr float Width = 300.f;               // panel width
+	constexpr float HeaderHeight = 64.f;         // height above the first row (title + statistics); total height = HeaderHeight + rows * RowPitch
+	constexpr float RowPitch = 44.f;             // distance between two parameter rows
+	constexpr float CornerRadius = 8.f;          // panel corners (UICorner default = 8 px)
+	constexpr float PositionX = 16.f, PositionY = 16.f; // viewport position
+	constexpr uint8 BackgroundAlpha = 235;       // BackgroundTransparency 0.08 -> alpha 0.92 (0..255)
+
+	// ---- texts (Roblox: label(): Position / Size in pixels)
+	constexpr float PadX = 14.f;                 // left edge of all texts
+	constexpr float TitleY = 8.f, TitleHeight = 24.f;   // title: Position (14, 8), Size (width - 28, 24), GothamBold 18
+	constexpr float StatsY = 32.f, StatsHeight = 20.f;  // statistics: Position (14, 32), Size (width - 28, 20), Gotham 13
+	constexpr float FirstRowY = 60.f;            // row i is at y = FirstRowY + i * RowPitch
+	constexpr float LabelWidth = 150.f;          // parameter label: Position (14, y), Size (150, 32), Gotham 15
+	constexpr float RowHeight = 32.f;            // label / value / button height
+	constexpr float ValueX = 166.f, ValueWidth = 50.f;  // value: Position (166, y), Size (50, 32), GothamBold 18, left aligned
+	constexpr float MinusX = 218.f, PlusX = 256.f;      // buttons: Position (218 / 256, y), Size (32, 32)
+	constexpr float ButtonSide = 32.f;
+	constexpr float ButtonCornerRadius = 8.f;    // UICorner of the buttons (default 8 px)
+
+	// ---- font sizes in Roblox pixels (TextSize): title 18, text 15, statistics 13, buttons 20; value = title size (the sample calls label(..., bold = true) -> 18)
+	constexpr float TitleSizePx = 18.f, TextSizePx = 15.f, StatsSizePx = 13.f, ValueSizePx = 18.f, ButtonSizePx = 20.f;
+	// Slate font sizes are POINTS at 96 dpi (1 pt = 4/3 Slate unit): a Roblox pixel size converts with 0.75. (Using the pixel numbers as they are made the text a third too big.)
+	constexpr float PxToPoints = 0.75f;
+	/** Roblox pixel size -> Slate font size (points). */
+	constexpr float FontSize(float RobloxPx) { return RobloxPx * PxToPoints; }
+
+	// ---- our addition: the slider under every row (Roblox has none). It sits in the 12-unit gap between two rows, thin and quiet.
+	constexpr float SliderOffsetY = 35.f;        // from the row top (the buttons end at 32)
+	constexpr float SliderHeight = 8.f;          // height of the slider area
+	constexpr float SliderBarThickness = 2.f;    // bar line
+	constexpr float SliderThumb = 8.f;           // round handle diameter
+	constexpr float SliderRightMargin = 14.f;    // free space right of the slider (same as PadX)
+
+	/** Total panel height for a number of parameter rows (Roblox: 64 + rows * 44). */
+	constexpr float PanelHeight(int32 Rows) { return HeaderHeight + Rows * RowPitch; }
+}
+
 /** Slider of one parameter; forwards OnValueChanged (a user drag) to the panel. Not focusable, so the keys 1/2/3/T/P/V/R reach the game after a click. */
 UCLASS()
 class PARAMETRICSCENESRUNTIME_API UPSParamSlider : public USlider
@@ -84,15 +129,15 @@ public:
 
 	/** Panel width, slate units (the sample: 300). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel", meta = (ClampMin = "100"))
-	float PanelWidth = 300.f;
+	float PanelWidth = PSPanelStyle::Width;
 
 	/** Panel position in the viewport, pixels from the top-left corner (the sample: 16, 16). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel")
-	FVector2D PanelPosition = FVector2D(16.0, 16.0);
+	FVector2D PanelPosition = FVector2D(PSPanelStyle::PositionX, PSPanelStyle::PositionY);
 
 	/** Colours (sRGB, as in the sample): panel background (alpha = 1 - BackgroundTransparency 0.08), text, statistics text, button, slider accent. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel|Colors")
-	FColor BackgroundColor = FColor(23, 27, 28, 235);
+	FColor BackgroundColor = FColor(23, 27, 28, PSPanelStyle::BackgroundAlpha);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel|Colors")
 	FColor TextColor = FColor(232, 238, 236);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel|Colors")

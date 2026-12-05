@@ -95,8 +95,8 @@
 | Storm и strike в превью | выполняются | пропускаются | Как в образце нет времени и эффекта (§8) |
 | Свет | Brightness | `KSpot` / `KPoint` (кд на единицу) | Калибруется глазами, не parity-критично (§3) |
 | Bake с неравномерным масштабом | — | работает, пишет Warning | Один `FTransform` не хранит перекос (§9) |
-| Панель | ScreenGui | UMG: UI строится в C++, `WBP_PS_Panel` пустой | Работает как нативный класс (§7) |
-| Луч (Beam) | плоскость, всегда лицом к камере (`FaceCamera`) | неподвижный конус `SM_PS_BeamCone` | Выглядит одинаково с любой стороны; не parity-критично (§2) |
+| Панель | ScreenGui, Gotham | UMG: UI строится в C++ (раскладка Roblox в `PSPanelStyle`), Roboto, плюс тонкий слайдер | Шрифт ближайший встроенный; размеры px * 0.75 в пункты Slate (§7, §11) |
+| Луч (Beam) | плоскость, всегда лицом к камере (`FaceCamera`) | неподвижный конус `SM_PS_BeamCone`, длиннее на 10 % за `to` (предел из теста `BeamTail`), непрозрачность Roblox, мягкая кромка в `M_PS_Beam` | Заменитель FaceCamera; конец уходит в пол, чтобы не висеть в воздухе (§11) |
 | Цвет земли | цвет травы Terrain (не задан в сцене) | `GroundColor` = (106, 127, 63) | **Допущение**: нужно сверить со Studio (§2) |
 | Запечённая сцена (`bBaked`) | — | `Rebuild`, R, V отказываются (warning), панель неактивна | Картинка — bake-акторы; Unbake перестраивает безусловно (§9) |
 | Кольцо травы по высоте | Terrain, верх = `ground.y` | `SM_PS_GroundRing` ниже на `kGroundSinkCm` = 11.2 см (0.4 stud) | Плиты леса с `altTop = 0` лежат ровно в плоскости верха кольца и мерцают издалека; Terrain в Roblox с частями не конфликтует (spec §10) |
@@ -116,6 +116,8 @@
 | `View` | `PSViewTests.cpp` | Runtime |
 | `Preview` | `PSPreviewTests.cpp` | Runtime |
 | `Panel` | `PSPanelTests.cpp` | Runtime |
+| `Incremental` | `PSIncrementalTests.cpp` | Runtime |
+| `BeamTail` | `PSBeamTailTests.cpp` | Runtime |
 | `BakedGuard` | `PSBakedGuardTests.cpp` | Runtime |
 | `ZFight` | `PSZFightTests.cpp` | Runtime |
 | `Assets` | `ParametricScenesEditor/.../PSAssetsTests.cpp` | Editor |

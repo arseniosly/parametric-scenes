@@ -227,6 +227,16 @@ public:
 	/** Clock of the rebuild throttle, seconds (sum of all Update dts). */
 	double GetClock() const { return Clock; }
 
+	/**
+	 * Frame-time measurement of the preview (console: `ps.Preview perf <seconds> [flight] [quit]`). Starts the preview (after kPerfWarmupSeconds), records the real wall time of
+	 * every frame and of every scene rebuild for Seconds, logs the summary (LogPSPerf: avg / max / p99 frame, frames over 33 and 50 ms, rebuild avg / max, engine thread times)
+	 * and stops the preview. bFlightOnly = the preview flies and spins but the scene is NOT rebuilt (the baseline without rebuilds). bQuit = exits the game when done
+	 * (for a `-game` run). Manually changeable: the numbers kPerf* at the top of PSViewController.cpp.
+	 */
+	void BeginPerfRun(double Seconds, bool bFlightOnly, bool bQuit);
+	/** True while a perf run (or its warmup) is going on. */
+	bool IsPerfRunning() const { return bPerfActive; }
+
 	/** Sets the spin speed, rad/s about the world Roblox Y (0 = none); the auto preview sets it from the view steps. */
 	void SetSpin(double RadPerSec) { Spin = RadPerSec; }
 
@@ -249,6 +259,8 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	/** Takes this actor out of the tick prerequisites of the player controller (set in Start). */
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	/** Lets the actor tick in the editor viewport (not only in game) when bTickInEditor is on. Manually changeable: the bTickInEditor property (or return true here to always tick). */
 	virtual bool ShouldTickIfViewportsOnly() const override { return bTickInEditor; }
@@ -272,6 +284,16 @@ private:
 	double Clock = 0.0;
 	int32 PreviewRebuilds = 0;
 	int32 PreviewRealRebuilds = 0;
+	/** Perf run state (see BeginPerfRun): request, clocks and the collected samples (milliseconds). */
+	bool bPerfActive = false, bPerfFlight = false, bPerfQuit = false, bPerfRecording = false;
+	/** Diagnostics only (set by the perf run in flight mode): the throttled preview steps skip Scene->Rebuild (the values and the constrain still run). */
+	bool bDebugSkipRebuild = false;
+	double PerfSeconds = 0.0, PerfWallStart = 0.0, PerfLastWall = 0.0;
+	TArray<float> PerfFrameMs, PerfRebuildMs, PerfGenMs, PerfGameMs, PerfRenderMs, PerfGpuMs, PerfApplyMs, PerfFxMs, PerfLayersMs;
+	/** Per-frame part of the perf run: warmup -> start preview -> record -> finish. */
+	void TickPerf();
+	/** Logs the summary of the perf run and stops it. */
+	void FinishPerf();
 	/** Pawn spawned by PlayerCamera (destroyed when a fly starts). */
 	UPROPERTY(Transient) TObjectPtr<APawn> FreePawn;
 

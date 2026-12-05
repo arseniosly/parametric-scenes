@@ -106,6 +106,22 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("[after edits] instances"), A->GetInstanceCount(), 2720);
 	CheckIsmCount(*this, TEXT("[after edits]"), A, kDefaultBuckets);
 
+	// 2b. In-place update with real physics (the loaded level has a physics scene): after Rebuild(P) with other parameters the existing ISM components (same objects) must be hit by line
+	// traces at the NEW positions (bodies of the moved instances follow without a render-state recreation), then the same after the way back to the defaults.
+	{
+		for (const FPSParams& P : { PSTest::MakeParams(52.0, 140.0, 26.0), PSTest::MakeParams(40.0, 100.0, 18.0), PSTest::MakeParams(44.0, 120.0, 22.0) })
+		{
+			const FString Tag = FString::Printf(TEXT("[in place H%g D%g W%g]"), P.FindRef(TEXT("H")), P.FindRef(TEXT("D")), P.FindRef(TEXT("W")));
+			TMap<FString, UInstancedStaticMeshComponent*> Before;
+			for (const TPair<FString, TObjectPtr<UInstancedStaticMeshComponent>>& KV : A->GetBuckets()) Before.Add(KV.Key, KV.Value);
+			A->Rebuild(P);
+			TestTrue(*(Tag + TEXT(" buckets were updated in place (LastBucketsReused > 0)")), A->LastBucketsReused > 0);
+			for (const TPair<FString, UInstancedStaticMeshComponent*>& KV : Before)
+				if (UInstancedStaticMeshComponent* Now = A->GetBuckets().FindRef(KV.Key)) TestTrue(*(Tag + TEXT(" same component object ") + KV.Key), Now == KV.Value);
+			PSTest::CheckTraces(*this, Tag, A, P);
+		}
+	}
+
 	// 3. Save and open again.
 	if (!UEditorLoadingAndSavingUtils::SaveMap(World, kLevelPackage)) { AddError(TEXT("cannot save the level")); return false; }
 	World = UEditorLoadingAndSavingUtils::LoadMap(File);

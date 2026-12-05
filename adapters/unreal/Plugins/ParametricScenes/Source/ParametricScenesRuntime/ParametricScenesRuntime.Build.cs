@@ -15,6 +15,7 @@ public class ParametricScenesRuntime : ModuleRules
 
 		// Json + Projects are used only by the tests (PSTestUtil.cpp finds and parses test/expected.json through the plugin manager); no public header of the
 		// runtime needs them except Public/Tests/PSTestUtil.h, whose users (the editor module) list Json themselves.
-		PrivateDependencyModuleNames.AddRange(new string[] { "Json", "Projects" });
+		// RenderCore + RHI: only the perf run of the preview (ps.Preview perf, PSViewController.cpp) reads the engine thread times GRenderThreadTime / RHIGetGPUFrameCycles.
+		PrivateDependencyModuleNames.AddRange(new string[] { "Json", "Projects", "RenderCore", "RHI" });
 	}
 }

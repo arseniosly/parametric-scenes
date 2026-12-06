@@ -3,13 +3,17 @@
 // Checks: PSTest::CheckActor on the loaded actor (defaults: 2720 parts, 35 buckets + the ground ring = 36 ISM components, no duplicates, no NaN);
 // a series of property edits (H, D, KSpot there and back through PostEditChangeProperty and RerunConstructionScripts) does not grow the
 // number of ISM components; after saving the level and opening it again the counts are the same; the level package depends on every
-// SM_PS_* mesh and MI_PS_* material (hard references saved with the actor, so a packaged game contains them). T8: PS_ViewController (linked, 7 input actions), PS_Camera (constrained 36 x 20.25), IMC_PS with 7 mappings, GameMode override APSGameMode.
+// SM_PS_* mesh and MI_PS_* material (hard references saved with the actor, so a packaged game contains them). T8: PS_ViewController (linked, 9 input actions), PS_Camera (constrained 36 x 20.25), IMC_PS with 9 mappings, GameMode override APSGameMode.
+// T13: the 9 input actions / mappings include N (storm) and L (lightning); PS_Storm (APSStormActor linked to the scene, the sun, the sky light, the atmosphere, the controller and the weather assets),
+// the level depends on the weather assets (MPC, materials, Niagara systems).
+// The tracked level file is not changed by the test: its bytes are remembered before the test and written back after it (FLevelFileGuard), although step 3 saves it.
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSFixups.h"
 #include "Adapter/PSSceneActor.h"
 #include "View/PSViewController.h"
 #include "View/PSGameMode.h"
+#include "Weather/PSStorm.h"
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
 #include "InputMappingContext.h"
@@ -24,6 +28,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "FileHelpers.h"
+#include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "UObject/UnrealType.h"
@@ -60,6 +65,29 @@ namespace
 		return Comps.Num();
 	}
 
+	// Keeps the tracked level file as it was: remembers its bytes on construction and, on destruction (the end of RunTest, every return path), writes them back if
+	// the test changed the file (step 3 saves the level), releases the file handles of the loaded package first and rescans the asset registry. The level in memory
+	// stays as the test left it (equal content, not dirty). Nothing to tune.
+	struct FLevelFileGuard
+	{
+		FAutomationTestBase& Test;
+		FString File;
+		TArray<uint8> Bytes;
+		bool bValid = false;
+
+		FLevelFileGuard(FAutomationTestBase& InTest, const FString& InFile) : Test(InTest), File(InFile) { bValid = FFileHelper::LoadFileToArray(Bytes, *File); }
+		~FLevelFileGuard()
+		{
+			if (!bValid) return;
+			TArray<uint8> Now;
+			if (FFileHelper::LoadFileToArray(Now, *File) && Now == Bytes) return;
+			if (UPackage* Pkg = FindPackage(nullptr, kLevelPackage)) ResetLoaders(Pkg);
+			if (FFileHelper::SaveArrayToFile(Bytes, *File)) Test.AddInfo(TEXT("level file restored to its bytes before the test"));
+			else Test.AddError(TEXT("cannot restore the level file ") + File);
+			FAssetRegistryModule::GetRegistry().ScanFilesSynchronous({ File }, true);
+		}
+	};
+
 	// Sets a property of the actor by name and runs the editor notifications (PostEditChangeProperty -> RerunConstructionScripts).
 	void EditProperty(FAutomationTestBase& T, APSSceneActor* A, const TCHAR* Name, double Value)
 	{
@@ -79,6 +107,7 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 {
 	const FString File = FPackageName::LongPackageNameToFilename(kLevelPackage, FPackageName::GetMapPackageExtension());
 	if (!FPaths::FileExists(File)) { AddError(FString::Printf(TEXT("level file is missing: %s (run make_assets.ps1)"), *File)); return false; }
+	const FLevelFileGuard KeepFile(*this, File); // the tracked .umap is the same after the test
 
 	UWorld* World = UEditorLoadingAndSavingUtils::LoadMap(File);
 	if (!World) { AddError(TEXT("cannot open the level ") + File); return false; }
@@ -142,7 +171,7 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("[T8] controller label"), Ctrl->GetActorLabel(), FString(TEXT("PS_ViewController")));
 			TestTrue(TEXT("[T8] controller is linked to the scene actor"), Ctrl->Scene == A);
 			TestTrue(TEXT("[T8] controller is linked to PS_Camera"), Ctrl->Camera == Cam);
-			TestTrue(TEXT("[T8] all 7 input actions + IMC are set"), Ctrl->ActionView1 && Ctrl->ActionView2 && Ctrl->ActionView3 && Ctrl->ActionTop && Ctrl->ActionPlayer && Ctrl->ActionPreview && Ctrl->ActionReset && Ctrl->MappingContext);
+			TestTrue(TEXT("[T8/T13] all 9 input actions + IMC are set"), Ctrl->ActionView1 && Ctrl->ActionView2 && Ctrl->ActionView3 && Ctrl->ActionTop && Ctrl->ActionPlayer && Ctrl->ActionPreview && Ctrl->ActionReset && Ctrl->ActionStorm && Ctrl->ActionStrike && Ctrl->MappingContext);
 			TestEqual(TEXT("[T8] start view"), Ctrl->StartView, FName(TEXT("overview")));
 		}
 		if (TestNotNull(TEXT("[T8] PS_Camera in the level"), Cam))
@@ -155,18 +184,19 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 		UInputMappingContext* IMC = LoadObject<UInputMappingContext>(nullptr, TEXT("/ParametricScenes/Input/IMC_PS.IMC_PS"));
 		if (TestNotNull(TEXT("[T8] IMC_PS exists"), IMC))
 		{
-			TestEqual(TEXT("[T8] IMC_PS has 7 mappings"), IMC->GetMappings().Num(), 7);
+			TestEqual(TEXT("[T8/T13] IMC_PS has 9 mappings"), IMC->GetMappings().Num(), 9);
 			FString Keys;
 			for (const FEnhancedActionKeyMapping& M : IMC->GetMappings()) Keys += M.Key.ToString() + TEXT(" ");
 			AddInfo(TEXT("IMC_PS keys: ") + Keys);
 			// Every controller action is the right asset and its key in IMC_PS is the right one (One -> View1 ... R -> Reset).
 			struct FExpect { const TCHAR* Name; const UInputAction* UInputAction_ = nullptr; FKey Key; };
 			APSViewController* C0 = Ctrl;
-			const FExpect Expect[7] = {
+			const FExpect Expect[9] = {
 				{ TEXT("IA_PS_View1"), C0 ? C0->ActionView1.Get() : nullptr, EKeys::One }, { TEXT("IA_PS_View2"), C0 ? C0->ActionView2.Get() : nullptr, EKeys::Two },
 				{ TEXT("IA_PS_View3"), C0 ? C0->ActionView3.Get() : nullptr, EKeys::Three }, { TEXT("IA_PS_Top"), C0 ? C0->ActionTop.Get() : nullptr, EKeys::T },
 				{ TEXT("IA_PS_Player"), C0 ? C0->ActionPlayer.Get() : nullptr, EKeys::P }, { TEXT("IA_PS_Preview"), C0 ? C0->ActionPreview.Get() : nullptr, EKeys::V },
-				{ TEXT("IA_PS_Reset"), C0 ? C0->ActionReset.Get() : nullptr, EKeys::R } };
+				{ TEXT("IA_PS_Reset"), C0 ? C0->ActionReset.Get() : nullptr, EKeys::R },
+				{ TEXT("IA_PS_Storm"), C0 ? C0->ActionStorm.Get() : nullptr, EKeys::N }, { TEXT("IA_PS_Strike"), C0 ? C0->ActionStrike.Get() : nullptr, EKeys::L } };
 			for (const FExpect& E : Expect)
 			{
 				TestTrue(FString::Printf(TEXT("[T8] controller action %s is the asset %s"), E.Name, E.Name), E.UInputAction_ && E.UInputAction_->GetName() == E.Name);
@@ -176,6 +206,19 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 			}
 		}
 		TestTrue(TEXT("[T8] World Settings: GameMode override = APSGameMode"), World->GetWorldSettings() && World->GetWorldSettings()->DefaultGameMode == APSGameMode::StaticClass());
+
+		// T13: the storm actor, linked and with every weather asset set (hard references: the cooker takes them from the level)
+		APSStormActor* Storm = nullptr;
+		for (TActorIterator<APSStormActor> It(World); It; ++It) { Storm = *It; break; }
+		if (TestNotNull(TEXT("[T13] PS_Storm in the level"), Storm))
+		{
+			TestEqual(TEXT("[T13] storm label"), Storm->GetActorLabel(), FString(TEXT("PS_Storm")));
+			TestTrue(TEXT("[T13] storm linked to the scene"), Storm->Scene == A);
+			TestTrue(TEXT("[T13] storm linked to the sun / sky light / atmosphere"), Storm->Sun && Storm->SkyLight && Storm->Atmosphere);
+			TestTrue(TEXT("[T13] storm assets set"), Storm->WeatherCollection && Storm->RainSystem && Storm->SplashSystem && Storm->CloudMaterial && Storm->BoltMaterial && Storm->BoltMesh);
+			TestFalse(TEXT("[T13] the level starts in clear weather"), Storm->bStormOn);
+			TestTrue(TEXT("[T13] the controller knows the storm"), Ctrl && Ctrl->Storm == Storm);
+		}
 	}
 
 	// 5. Dependencies of the saved level package on all meshes and materials.
@@ -189,6 +232,9 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 		const FString Pkg = FString(Name.StartsWith(TEXT("SM_")) ? TEXT("/ParametricScenes/Meshes/") : TEXT("/ParametricScenes/Materials/")) + Name;
 		if (!Deps.Contains(FName(*Pkg))) { Missing++; AddError(TEXT("the level does not depend on ") + Pkg); }
 	}
+	for (const TCHAR* Pkg : { TEXT("/ParametricScenes/Materials/MPC_PS_Weather"), TEXT("/ParametricScenes/Materials/M_PS_StormClouds"), TEXT("/ParametricScenes/Materials/M_PS_Bolt"),
+		TEXT("/ParametricScenes/FX/NS_PS_Rain"), TEXT("/ParametricScenes/FX/NS_PS_Splash") })
+		if (!Deps.Contains(FName(Pkg))) { Missing++; AddError(FString(TEXT("[T13] the level does not depend on ")) + Pkg); }
 	AddInfo(FString::Printf(TEXT("level dependencies: %d packages, missing adapter assets: %d"), Deps.Num(), Missing));
 	return true;
 }

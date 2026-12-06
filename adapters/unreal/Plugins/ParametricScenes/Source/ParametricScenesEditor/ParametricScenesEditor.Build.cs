@@ -19,7 +19,8 @@ public class ParametricScenesEditor : ModuleRules
 		// Commandlet / tests only: mesh descriptions, asset registry, the material graph helpers.
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"MeshDescription", "StaticMeshDescription", "AssetRegistry", "MaterialEditor", "Projects", "Json"
+			"MeshDescription", "StaticMeshDescription", "AssetRegistry", "MaterialEditor", "Projects", "Json",
+			"Niagara", "NiagaraCore", "NiagaraEditor" // T13: NS_PS_Rain / NS_PS_Splash are made from the engine template and configured by reflection
 		});
 	}
 }

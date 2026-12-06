@@ -18,6 +18,7 @@
 | T10 ☑ (проверка — `ps.Preview sim`, цикл 128 с за 0.77 с; физическое V в PIE не проверено) | **Авто-превью (V):** проигрывание `preview` по кругу, tween параметров, полёты со spin, выход с округлением параметров и полётом на overview, storm/strike пропущены | ue-builder | T9 | да | цикл проходит без ошибок в PIE (проверка — лог) |
 | T11 ☑ (кнопки Bake/Unbake в Details, `ps.Bake`/`ps.Unbake`; цвет через CPD; неравномерный масштаб источника — warning) | **Bake** (редактор): текущая сцена → StaticMeshActor’ы в папках `ParametricScene/<Group>`, имена `<Group>_<NNNN>` | ue-builder | T7 | да | число акторов = числу деталей |
 | T12 ☑ (README на английском, как образец; отчёт — `docs/ue-port/parity.md`) | **README** `adapters/unreal/README.md` (как в roblox: таблица файлов, сборка, junction, parity) и сводный отчёт parity | ue-helper | T10, T11 | — | README в репо |
+| T13 ☑ (только встроенный UE; детали — spec §13) | **Гроза и мокрые поверхности:** `APSStormActor` (объёмные облака, туман, затемнение солнца/неба, дождь и брызги Niagara, молния с вспышкой каждые 6–12 с), `MPC_PS_Weather` (Wetness медленнее грозы), мокрый `M_PS_Base` с лужами; панель Storm / Lightning, клавиши N / L, `ps.Storm`, `ps.Strike`; шаги storm/strike превью выполняются, выход возвращает погоду | ue-builder | T10, T12 | да | ясная погода как раньше, тесты зелёные, пакет Win64 грузит ассеты грозы |
 
 Финальная проверка — ue-checker по всему `adapters/unreal` против spec и `adapters/roblox`.
 

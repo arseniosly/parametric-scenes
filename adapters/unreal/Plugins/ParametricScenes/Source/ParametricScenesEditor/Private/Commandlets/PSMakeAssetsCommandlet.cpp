@@ -14,6 +14,8 @@
 //
 // Materials (/ParametricScenes/Materials): M_PS_Base (lit, colour from PerInstanceCustomData), MI_PS_<Stone..Plastic>,
 // M_PS_Neon (unlit emissive) + MI_PS_Neon, M_PS_Beam (additive translucent, opacity by UV.x).
+// Thunderstorm (T13, PSWeatherAssets.cpp): MPC_PS_Weather, the wet look of M_PS_Base, M_PS_StormClouds, M_PS_Rain, M_PS_Splash, M_PS_Bolt and the
+// Niagara systems /ParametricScenes/FX/NS_PS_Rain, NS_PS_Splash; the level gets the storm actor PS_Storm (EnsureViewActors).
 //
 // Winding rule used everywhere: the triangle winding (vertex order) of every mesh here is the same as in /Engine/BasicShapes/Cube.
 // This is a measured fact, not a derived formula: the test ParametricScenes.Assets reads the engine cube and measures the sign of
@@ -27,6 +29,9 @@
 #include "View/PSViewController.h"
 #include "View/PSGameMode.h"
 #include "UI/PSPanelWidget.h"
+#include "Weather/PSStorm.h"
+#include "Commandlets/PSWeatherAssets.h"
+#include "NiagaraSystem.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/SecureHash.h"
 #include "Misc/FileHelper.h"
@@ -74,6 +79,7 @@
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialParameterCollection.h"
 #include "MeshDescription.h"
 #include "Misc/PackageName.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -546,21 +552,23 @@ namespace
 	// Folder of the input assets and the key map. Manually changeable: the keys (second column); the action names are used by APSViewController.
 	const TCHAR* const kInputDir = TEXT("/ParametricScenes/Input");
 	struct FPSKeyMap { const TCHAR* Action; FKey Key; };
-	const FPSKeyMap kKeyMaps[7] = {
+	constexpr int32 kNumActions = 9;
+	const FPSKeyMap kKeyMaps[kNumActions] = {
 		{ TEXT("IA_PS_View1"), EKeys::One }, { TEXT("IA_PS_View2"), EKeys::Two }, { TEXT("IA_PS_View3"), EKeys::Three },
-		{ TEXT("IA_PS_Top"), EKeys::T }, { TEXT("IA_PS_Player"), EKeys::P }, { TEXT("IA_PS_Preview"), EKeys::V }, { TEXT("IA_PS_Reset"), EKeys::R } };
+		{ TEXT("IA_PS_Top"), EKeys::T }, { TEXT("IA_PS_Player"), EKeys::P }, { TEXT("IA_PS_Preview"), EKeys::V }, { TEXT("IA_PS_Reset"), EKeys::R },
+		{ TEXT("IA_PS_Storm"), EKeys::N }, { TEXT("IA_PS_Strike"), EKeys::L } }; // T13: storm on / off, one lightning strike
 
 	// Created / updated input assets (filled by MakeInputAssets; used when the level actors are linked).
 	UInputMappingContext* GContext = nullptr;
-	UInputAction* GActions[7] = {};
+	UInputAction* GActions[kNumActions] = {};
 
-	// Creates (or updates in place) the 7 boolean actions IA_PS_* and IMC_PS with the 7 key mappings of kKeyMaps; saves them.
+	// Creates (or updates in place) the 9 boolean actions IA_PS_* and IMC_PS with the 9 key mappings of kKeyMaps; saves them.
 	// Returns the number of errors. Manually changeable: kKeyMaps.
 	int32 MakeInputAssets()
 	{
 		int32 Errors = 0;
 		bool bCreated = false;
-		for (int32 I = 0; I < 7; I++)
+		for (int32 I = 0; I < kNumActions; I++)
 		{
 			const FString Name = kKeyMaps[I].Action;
 			UInputAction* IA = FindOrCreate<UInputAction>(kInputDir, Name, bCreated, [](UPackage* Pkg, FName N, EObjectFlags F) { return NewObject<UInputAction>(Pkg, N, F); });
@@ -573,11 +581,11 @@ namespace
 		UInputMappingContext* IMC = FindOrCreate<UInputMappingContext>(kInputDir, TEXT("IMC_PS"), bCreated, [](UPackage* Pkg, FName N, EObjectFlags F) { return NewObject<UInputMappingContext>(Pkg, N, F); });
 		if (!IMC) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot create IMC_PS")); return Errors + 1; }
 		IMC->UnmapAll();
-		for (int32 I = 0; I < 7; I++) if (GActions[I]) IMC->MapKey(GActions[I], kKeyMaps[I].Key);
+		for (int32 I = 0; I < kNumActions; I++) if (GActions[I]) IMC->MapKey(GActions[I], kKeyMaps[I].Key);
 		IMC->MarkPackageDirty();
 		if (!SaveAsset(IMC)) Errors++;
 		GContext = IMC;
-		UE_LOG(LogPSMakeAssets, Display, TEXT("input: 7 actions + IMC_PS (%d mappings) %s"), IMC->GetMappings().Num(), bCreated ? TEXT("created") : TEXT("updated"));
+		UE_LOG(LogPSMakeAssets, Display, TEXT("input: %d actions + IMC_PS (%d mappings) %s"), kNumActions, IMC->GetMappings().Num(), bCreated ? TEXT("created") : TEXT("updated"));
 		return Errors;
 	}
 
@@ -613,10 +621,12 @@ namespace
 	// Tag / label of the camera and the view controller in the level.
 	const TCHAR* const kCameraActorName = TEXT("PS_Camera");
 	const TCHAR* const kViewActorName = TEXT("PS_ViewController");
+	const TCHAR* const kStormActorName = TEXT("PS_Storm");
 
 	// Adds the view actors a level needs (camera, view controller, game mode) to a level world, only what is missing (manual edits stay): the CineCamera PS_Camera (configured by
 	// APSViewController::ConfigureCineCamera: 36 x 20.25 sensor, constrained aspect, no DOF), the APSViewController PS_ViewController (linked to the scene,
-	// the camera and the input assets) and the World Settings GameMode override APSGameMode. Returns false and logs on failure.
+	// the camera and the input assets), the APSStormActor PS_Storm (T13: linked to the scene, sun, sky light, atmosphere and the weather assets) and the World Settings
+	// GameMode override APSGameMode. Returns false and logs on failure.
 	// bOutChanged (optional) is set when anything was added or linked (the caller saves only then). Manually changeable: the camera start position (spawn line), which game mode is used.
 	bool EnsureViewActors(UWorld* World, bool* bOutChanged = nullptr)
 	{
@@ -625,7 +635,9 @@ namespace
 		APSSceneActor* Scene = nullptr;
 		ACineCameraActor* Cam = nullptr;
 		APSViewController* Ctrl = nullptr;
+		APSStormActor* Storm = nullptr;
 		for (TActorIterator<APSSceneActor> It(World); It; ++It) { Scene = *It; break; }
+		for (TActorIterator<APSStormActor> It(World); It; ++It) { Storm = *It; break; }
 		for (TActorIterator<ACineCameraActor> It(World); It; ++It) if (It->Tags.Contains(kCameraActorName) || It->GetFName() == kCameraActorName) { Cam = *It; break; }
 		for (TActorIterator<APSViewController> It(World); It; ++It) { Ctrl = *It; break; }
 		bool bSpawnedCam = false, bSpawnedCtrl = false;
@@ -648,14 +660,40 @@ namespace
 			Ctrl->Tags.AddUnique(kViewActorName);
 			bSpawnedCtrl = true;
 		}
+		bool bSpawnedStorm = false;
+		if (!Storm)
+		{
+			FActorSpawnParameters StP = SP; StP.Name = kStormActorName;
+			Storm = World->SpawnActor<APSStormActor>(FVector::ZeroVector, FRotator::ZeroRotator, StP);
+			if (!Storm) { UE_LOG(LogPSMakeAssets, Error, TEXT("cannot spawn APSStormActor")); return false; }
+			Storm->SetActorLabel(kStormActorName);
+			Storm->Tags.AddUnique(kStormActorName);
+			bSpawnedStorm = true;
+		}
 		// Links are written only when the field is empty, so manual edits survive a second run (StartView, a re-linked camera, ...).
-		bool bChanged = bSpawnedCam || bSpawnedCtrl;
+		bool bChanged = bSpawnedCam || bSpawnedCtrl || bSpawnedStorm;
 		const auto Fill = [&bChanged](auto& Field, auto* Value) { if (!Field && Value) { Field = Value; bChanged = true; } };
 		Fill(Ctrl->Scene, Scene);
 		Fill(Ctrl->Camera, Cam);
 		Fill(Ctrl->MappingContext, GContext);
 		Fill(Ctrl->ActionView1, GActions[0]); Fill(Ctrl->ActionView2, GActions[1]); Fill(Ctrl->ActionView3, GActions[2]); Fill(Ctrl->ActionTop, GActions[3]);
 		Fill(Ctrl->ActionPlayer, GActions[4]); Fill(Ctrl->ActionPreview, GActions[5]); Fill(Ctrl->ActionReset, GActions[6]);
+		Fill(Ctrl->ActionStorm, GActions[7]); Fill(Ctrl->ActionStrike, GActions[8]);
+		// T13: the storm actor: links to the level (only empty ones) and hard references to the weather assets (the cooker follows them from the level)
+		Fill(Ctrl->Storm, Storm);
+		{
+			ADirectionalLight* Sun = nullptr; ASkyLight* SkyL = nullptr; ASkyAtmosphere* Atmo = nullptr;
+			for (TActorIterator<ADirectionalLight> It(World); It; ++It) { Sun = *It; break; }
+			for (TActorIterator<ASkyLight> It(World); It; ++It) { SkyL = *It; break; }
+			for (TActorIterator<ASkyAtmosphere> It(World); It; ++It) { Atmo = *It; break; }
+			Fill(Storm->Scene, Scene); Fill(Storm->Sun, Sun); Fill(Storm->SkyLight, SkyL); Fill(Storm->Atmosphere, Atmo);
+			Fill(Storm->WeatherCollection, LoadObject<UMaterialParameterCollection>(nullptr, APSStormActor::WeatherCollectionPath));
+			Fill(Storm->RainSystem, LoadObject<UNiagaraSystem>(nullptr, APSStormActor::RainSystemPath));
+			Fill(Storm->SplashSystem, LoadObject<UNiagaraSystem>(nullptr, APSStormActor::SplashSystemPath));
+			Fill(Storm->CloudMaterial, LoadObject<UMaterialInterface>(nullptr, APSStormActor::CloudMaterialPath));
+			Fill(Storm->BoltMaterial, LoadObject<UMaterialInterface>(nullptr, APSStormActor::BoltMaterialPath));
+			Fill(Storm->BoltMesh, LoadObject<UStaticMesh>(nullptr, APSStormActor::BoltMeshPath));
+		}
 		// Hard reference to the panel Blueprint class (the cooker follows it from the level, a soft path would leave WBP_PS_Panel out of a package). Only an empty field is filled.
 		if (!Ctrl->PanelWidgetClass)
 		{
@@ -667,7 +705,7 @@ namespace
 		if (!WS) { UE_LOG(LogPSMakeAssets, Error, TEXT("no World Settings")); return false; }
 		if (!WS->DefaultGameMode) { WS->DefaultGameMode = APSGameMode::StaticClass(); bChanged = true; }
 		if (bOutChanged) *bOutChanged = bChanged;
-		UE_LOG(LogPSMakeAssets, Display, TEXT("view actors: spawned camera=%d controller=%d (0 = already in the level, kept)"), bSpawnedCam ? 1 : 0, bSpawnedCtrl ? 1 : 0);
+		UE_LOG(LogPSMakeAssets, Display, TEXT("view actors: spawned camera=%d controller=%d storm=%d (0 = already in the level, kept)"), bSpawnedCam ? 1 : 0, bSpawnedCtrl ? 1 : 0, bSpawnedStorm ? 1 : 0);
 		return true;
 	}
 
@@ -795,13 +833,15 @@ namespace
 	public:
 		int32 Errors = 0;
 
-		// Materials first (meshes reference them), then meshes.
+		// Materials first (meshes reference them), then meshes, then the storm assets (T13; the collection is needed by M_PS_Base, so it comes first).
 		void Run()
 		{
+			WeatherCollection = PSWeatherAssets::MakeCollection(Errors);
 			MakeBaseAndInstances();
 			MakeNeon();
 			MakeBeam();
 			MakeMeshes();
+			Errors += PSWeatherAssets::MakeStormAssets(WeatherCollection);
 		}
 
 	private:
@@ -809,6 +849,7 @@ namespace
 		UMaterial* NeonMaterial = nullptr;
 		UMaterial* BeamMaterial = nullptr;
 		UMaterialInterface* PlasticInstance = nullptr;
+		UMaterialParameterCollection* WeatherCollection = nullptr;
 
 		// Logs an error and counts it; a non-zero Errors makes the commandlet (and make_assets.ps1) return 1.
 		void Fail(const FString& Msg) { Errors++; UE_LOG(LogPSMakeAssets, Error, TEXT("%s"), *Msg); }
@@ -873,7 +914,8 @@ namespace
 			Save(M);
 		}
 
-		// M_PS_Base: BaseColor = PerInstanceCustomData[0..2], Roughness / Metallic scalar parameters. Changeable: kBaseRoughness / kBaseMetallic (defaults only).
+		// M_PS_Base: BaseColor = PerInstanceCustomData[0..2], Roughness / Metallic scalar parameters; T13: both pass through the wet look of MPC_PS_Weather
+		// (PSWeatherAssets::AddWetness: Wetness 0 = exactly the dry values), the MI_PS_* get their wet look (kWetLooks). Changeable: kBaseRoughness / kBaseMetallic (defaults only).
 		void MakeBaseAndInstances()
 		{
 			BaseMaterial = PrepareMaterial(TEXT("M_PS_Base"));
@@ -882,6 +924,7 @@ namespace
 			UMaterialExpression* Color = InstanceColor(BaseMaterial, -400, 0);
 			UMaterialExpression* Rough = Scalar(BaseMaterial, TEXT("Roughness"), kBaseRoughness, -400, 200);
 			UMaterialExpression* Metal = Scalar(BaseMaterial, TEXT("Metallic"), kBaseMetallic, -400, 300);
+			PSWeatherAssets::AddWetness(BaseMaterial, WeatherCollection, Color, Rough);
 			UMaterialEditingLibrary::ConnectMaterialProperty(Color, TEXT(""), MP_BaseColor);
 			UMaterialEditingLibrary::ConnectMaterialProperty(Rough, TEXT(""), MP_Roughness);
 			UMaterialEditingLibrary::ConnectMaterialProperty(Metal, TEXT(""), MP_Metallic);
@@ -893,6 +936,7 @@ namespace
 				if (!MI) continue;
 				UMaterialEditingLibrary::SetMaterialInstanceScalarParameterValue(MI, TEXT("Roughness"), L.Roughness);
 				UMaterialEditingLibrary::SetMaterialInstanceScalarParameterValue(MI, TEXT("Metallic"), L.Metallic);
+				PSWeatherAssets::SetWetLook(MI, L.Name);
 				SetUsage(MI);
 				UMaterialEditingLibrary::UpdateMaterialInstance(MI);
 				Save(MI);
@@ -1099,8 +1143,10 @@ static FString ComputeAssetSignature()
 	const FString Src = Plugin->GetBaseDir() / TEXT("Source");
 	const TCHAR* const Files[] = {
 		TEXT("ParametricScenesEditor/Private/Commandlets/PSMakeAssetsCommandlet.cpp"),
+		TEXT("ParametricScenesEditor/Private/Commandlets/PSWeatherAssets.cpp"), TEXT("ParametricScenesEditor/Private/Commandlets/PSWeatherAssets.h"),
 		TEXT("ParametricScenesRuntime/Public/Adapter/PSConvert.h"), TEXT("ParametricScenesRuntime/Private/Adapter/PSConvert.cpp"),
-		TEXT("ParametricScenesRuntime/Public/Scenes/PSWellSanctuary.h"), TEXT("ParametricScenesRuntime/Private/Scenes/PSWellSanctuary.cpp") };
+		TEXT("ParametricScenesRuntime/Public/Scenes/PSWellSanctuary.h"), TEXT("ParametricScenesRuntime/Private/Scenes/PSWellSanctuary.cpp"),
+		TEXT("ParametricScenesRuntime/Public/Weather/PSStorm.h"), TEXT("ParametricScenesRuntime/Private/Weather/PSStorm.cpp") };
 	FMD5 Md5;
 	for (const TCHAR* F : Files)
 	{
@@ -1143,6 +1189,8 @@ int32 UPSMakeAssetsCommandlet::Main(const FString& Params)
 	bool bAllThere = true;
 	for (const TCHAR* N : { TEXT("SM_PS_Cube"), TEXT("SM_PS_Sphere"), TEXT("SM_PS_Cylinder"), TEXT("SM_PS_ArchBlock"), TEXT("SM_PS_Transom"), TEXT("SM_PS_BeamCone"), TEXT("SM_PS_GroundRing") })
 		bAllThere &= IFileManager::Get().FileExists(*FPackageName::LongPackageNameToFilename(FString(TEXT("/ParametricScenes/Meshes/")) + N, FPackageName::GetAssetPackageExtension()));
+	for (const FString& P : PSWeatherAssets::AssetPackages()) // T13 weather assets
+		bAllThere &= IFileManager::Get().FileExists(*FPackageName::LongPackageNameToFilename(P, FPackageName::GetAssetPackageExtension()));
 	const bool bForce = FParse::Param(*Params, TEXT("ForceAssets"));
 	const bool bUpToDate = !bForce && bAllThere && !Sig.IsEmpty() && Old.TrimStartAndEnd() == Sig;
 	if (FParse::Param(*Params, TEXT("WriteStamp"))) { FFileHelper::SaveStringToFile(Sig, *Stamp); UE_LOG(LogPSMakeAssets, Display, TEXT("stamp written: %s"), *Sig); }

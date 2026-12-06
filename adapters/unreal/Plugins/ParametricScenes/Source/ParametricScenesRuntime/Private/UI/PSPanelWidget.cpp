@@ -6,6 +6,7 @@
 #include "Scenes/PSWellSanctuary.h"
 #include "View/PSGameMode.h"
 #include "View/PSViewController.h"
+#include "Weather/PSStorm.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
@@ -144,6 +145,18 @@ void UPSStepButton::HandleClick()
 	if (UPSPanelWidget* P = Panel.Get()) P->StepParam(ParamIndex, Sign);
 }
 
+// Constructor: the weather button does not take keyboard focus.
+UPSWeatherButton::UPSWeatherButton()
+{
+	InitIsFocusable(false);
+}
+
+// OnClicked -> the panel: storm toggle or lightning (T13). Nothing to tune.
+void UPSWeatherButton::HandleClick()
+{
+	if (UPSPanelWidget* P = Panel.Get()) P->PressWeather(Kind);
+}
+
 // ---------------------------------------------------------------- panel
 
 // Constructor: nothing to tune.
@@ -171,7 +184,7 @@ void UPSPanelWidget::BuildUI()
 
 	USizeBox* Root = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PanelRoot"));
 	Root->SetWidthOverride(PanelWidth);
-	Root->SetHeightOverride(PanelHeight(Defs.Num()));
+	Root->SetHeightOverride(PanelHeight(Defs.Num(), bShowWeather));
 	UBorder* Back = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PanelBack"));
 	Back->SetBrush(RoundBrush(FLinearColor::FromSRGBColor(BackgroundColor), CornerRadius));
 	Back->SetPadding(FMargin(0.f));
@@ -239,6 +252,38 @@ void UPSPanelWidget::BuildUI()
 		SS->SetSize(FVector2D(PanelWidth - PadX - SliderRightMargin, SliderHeight));
 	}
 
+	// T13: the weather row (two equal buttons in the style of - / +; the storm button turns to the accent colour while the storm is on, see RefreshWeather)
+	WeatherButtons.Reset();
+	StormButtonText = nullptr;
+	ShownStorm = -1;
+	if (bShowWeather)
+	{
+		const float Y = FirstRowY + Defs.Num() * RowPitch;
+		const float BW = (PanelWidth - 2.f * PadX - WeatherGap) * 0.5f;
+		for (const EPSWeatherButton Kind : { EPSWeatherButton::Storm, EPSWeatherButton::Lightning })
+		{
+			UPSWeatherButton* B = WidgetTree->ConstructWidget<UPSWeatherButton>(UPSWeatherButton::StaticClass());
+			B->Kind = Kind;
+			B->Panel = this;
+			B->SetStyle(MakeButtonStyle(Btn));
+			UTextBlock* T = MakeText(WidgetTree, Kind == EPSWeatherButton::Storm ? MakeStormText() : FString(TEXT("Lightning")), WeatherTextSizePx, Text, true);
+			B->AddChild(T);
+			if (Kind == EPSWeatherButton::Storm) StormButtonText = T;
+			if (UButtonSlot* BS = Cast<UButtonSlot>(B->GetContentSlot()))
+			{
+				BS->SetHorizontalAlignment(HAlign_Center);
+				BS->SetVerticalAlignment(VAlign_Center);
+				BS->SetPadding(FMargin(0.f));
+			}
+			B->OnClicked.AddDynamic(B, &UPSWeatherButton::HandleClick);
+			WeatherButtons.Add(B);
+			UCanvasPanelSlot* CS = Canvas->AddChildToCanvas(B);
+			CS->SetAutoSize(false);
+			CS->SetPosition(FVector2D(PadX + (Kind == EPSWeatherButton::Storm ? 0.f : BW + WeatherGap), Y));
+			CS->SetSize(FVector2D(BW, RowHeight));
+		}
+	}
+
 	WidgetTree->RootWidget = Root;
 	RefreshWidgets();
 	RefreshStats();
@@ -284,6 +329,9 @@ void UPSPanelWidget::ResolveLinks()
 		for (TActorIterator<APSSceneActor> It(W); It; ++It) { Scene = *It; break; }
 	if (!Controller)
 		for (TActorIterator<APSViewController> It(W); It; ++It) { Controller = *It; break; }
+	if (!Storm && Controller) Storm = Controller->Storm;
+	if (!Storm)
+		for (TActorIterator<APSStormActor> It(W); It; ++It) { Storm = *It; break; }
 	if (Controller)
 	{
 		Unbind();
@@ -299,6 +347,7 @@ void UPSPanelWidget::SetLinks(APSSceneActor* InScene, APSViewController* InContr
 	Unbind();
 	Scene = InScene;
 	Controller = InController;
+	if (Controller && Controller->Storm) Storm = Controller->Storm;
 	if (Controller)
 	{
 		Controller->OnParamsReset.AddUObject(this, &UPSPanelWidget::OnControllerReset);
@@ -454,10 +503,51 @@ void UPSPanelWidget::RefreshEnabled()
 	for (UPSStepButton* B : Buttons) if (B) B->SetIsEnabled(bEnable);
 }
 
-// Writes the statistics label when the text changed (and the enabled state of the controls).
+// A weather button (T13): Storm -> ToggleStorm (eased), Lightning -> Strike. Not blocked by the preview or the bake (the weather is not a scene parameter). Nothing to tune.
+void UPSPanelWidget::PressWeather(EPSWeatherButton Kind)
+{
+	if (!Storm) ResolveLinks();
+	if (!Storm) return;
+	if (Kind == EPSWeatherButton::Storm) Storm->ToggleStorm();
+	else Storm->Strike();
+	RefreshWeather();
+}
+
+// "Storm: on" / "Storm: off" from the linked storm actor (off without one). Manually changeable: the wording.
+FString UPSPanelWidget::MakeStormText() const
+{
+	return (Storm && Storm->bStormOn) ? FString(TEXT("Storm: on")) : FString(TEXT("Storm: off"));
+}
+
+// The weather row from the storm state: text, accent colour of the storm button while the storm is on (rewritten only when the state changed), buttons enabled
+// (no storm actor -> both off; lightning only while the storm is on when the actor wants a storm for a strike). While the storm link is empty the links are looked up
+// again on every call (a PS_Storm spawned after the panel, e.g. by the controller at game start, enables the buttons). Manually changeable: the colours (ButtonColor / AccentColor).
+void UPSPanelWidget::RefreshWeather()
+{
+	if (WeatherButtons.Num() < 2) return;
+	if (!Storm) ResolveLinks();
+	const bool bOn = Storm && Storm->bStormOn;
+	if (ShownStorm != (bOn ? 1 : 0))
+	{
+		ShownStorm = bOn ? 1 : 0;
+		const FLinearColor Base = FLinearColor::FromSRGBColor(bOn ? AccentColor : ButtonColor);
+		if (WeatherButtons[0]) WeatherButtons[0]->SetStyle(MakeButtonStyle(Base));
+		if (StormButtonText) StormButtonText->SetText(FText::FromString(MakeStormText()));
+	}
+	const bool bHave = Storm != nullptr;
+	const bool bStrike = bHave && (bOn || !Storm->bStrikeNeedsStorm);
+	if (WeatherButtons[0] && WeatherButtons[0]->GetIsEnabled() != bHave) WeatherButtons[0]->SetIsEnabled(bHave);
+	if (WeatherButtons[1] && WeatherButtons[1]->GetIsEnabled() != bStrike) WeatherButtons[1]->SetIsEnabled(bStrike);
+}
+
+// Storm button text (tests). Nothing to tune.
+FString UPSPanelWidget::GetStormButtonText() const { return StormButtonText ? StormButtonText->GetText().ToString() : FString(); }
+
+// Writes the statistics label when the text changed (and the enabled state of the controls and the weather row).
 void UPSPanelWidget::RefreshStats()
 {
 	RefreshEnabled();
+	RefreshWeather();
 	if (!StatsText) return;
 	const FString S = MakeStatsText();
 	if (StatsText->GetText().ToString() != S) StatsText->SetText(FText::FromString(S));

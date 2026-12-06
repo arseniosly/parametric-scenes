@@ -10,7 +10,8 @@ public class ParametricScenesRuntime : ModuleRules
 
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
-			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "UMG", "Slate", "SlateCore", "CinematicCamera"
+			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "UMG", "Slate", "SlateCore", "CinematicCamera",
+			"Niagara" // T13: the rain / splash components of APSStormActor (Public/Weather/PSStorm.h)
 		});
 
 		// Json + Projects are used only by the tests (PSTestUtil.cpp finds and parses test/expected.json through the plugin manager); no public header of the

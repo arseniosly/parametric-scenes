@@ -9,18 +9,19 @@ Parity with the Roblox adapter is checked against `test/expected.json` (see `doc
 
 | File | What it does |
 | --- | --- |
-| `Plugins/ParametricScenes/ParametricScenes.uplugin` | Plugin descriptor: modules `ParametricScenesRuntime` and `ParametricScenesEditor`, depends on EnhancedInput |
+| `Plugins/ParametricScenes/ParametricScenes.uplugin` | Plugin descriptor: modules `ParametricScenesRuntime` and `ParametricScenesEditor`, depends on EnhancedInput and Niagara |
 | `Source/ParametricScenesRuntime/Public\|Private/Core/` | `PSCFrame`, `PSRng`, `PSEmitter`, `PSScene` — port of `packages/core` |
 | `Source/ParametricScenesRuntime/Public\|Private/Scenes/` | `PSWellSanctuary` — port of `packages/scene-well` (build, views, preview, constrain) |
 | `Source/ParametricScenesRuntime/Public\|Private/Adapter/` | `PSConvert` (Roblox → UE), `APSSceneActor` (ISM buckets, lights, beam, ground ring), `PSSceneActorChecks.h` (actor checks shared by the Runtime and Editor tests) |
 | `Source/ParametricScenesRuntime/Public\|Private/View/` | `APSViewController` (views, fly, spin, free camera, preview, keys), `FPSPreviewPlayer`, `APSGameMode` |
-| `Source/ParametricScenesRuntime/Public\|Private/UI/` | `UPSPanelWidget` (title, stats, sliders, − / +), `FPSRebuildThrottle` |
+| `Source/ParametricScenesRuntime/Public\|Private/UI/` | `UPSPanelWidget` (title, stats, sliders, − / +, Storm / Lightning row), `FPSRebuildThrottle` |
+| `Source/ParametricScenesRuntime/Public\|Private/Weather/` | `APSStormActor` — thunderstorm: clouds, rain, splashes, lightning, wet surfaces (T13) |
 | `Source/ParametricScenesRuntime/Public/Tests/` | `PSTestUtil.h` — finds and parses `expected.json` (used by the tests of both modules) |
-| `Source/ParametricScenesRuntime/Private/Tests/` | Runtime tests: `Parity.*`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard` |
-| `Source/ParametricScenesEditor/Private/Commandlets/` | `PSMakeAssets` — meshes, materials, `WBP_PS_Panel`, the level |
+| `Source/ParametricScenesRuntime/Private/Tests/` | Runtime tests: `Parity.*`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `Storm*` |
+| `Source/ParametricScenesEditor/Private/Commandlets/` | `PSMakeAssets` — meshes, materials, `WBP_PS_Panel`, the level; `PSWeatherAssets` — the storm assets (MPC, cloud / rain / splash / bolt materials, Niagara systems) |
 | `Source/ParametricScenesEditor/Private/Bake/` | Bake / Unbake: current scene → StaticMeshActors |
 | `Source/ParametricScenesEditor/Private/Tests/` | Editor tests: `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
-| `Plugins/ParametricScenes/Content/` | `SM_PS_*` meshes, `M_PS_*` / `MI_PS_*` materials, `WBP_PS_Panel`, `IA_PS_*` / `IMC_PS` inputs, `Maps/L_WellSanctuary`, `ps_assets.stamp` |
+| `Plugins/ParametricScenes/Content/` | `SM_PS_*` meshes, `M_PS_*` / `MI_PS_*` materials, `WBP_PS_Panel`, `IA_PS_*` / `IMC_PS` inputs, `Maps/L_WellSanctuary`, `ps_assets.stamp`; storm: `Materials/MPC_PS_Weather`, `M_PS_StormClouds`, `M_PS_Rain`, `M_PS_Splash`, `M_PS_Bolt`, `FX/NS_PS_Rain`, `FX/NS_PS_Splash` |
 | `scripts/link_plugin.ps1` | Junction `<UE project>\Plugins\ParametricScenes` → this folder |
 | `scripts/make_assets.ps1` | Runs the `PSMakeAssets` commandlet with the editor closed |
 | `test/dump_expected.ts` | Reference dump from the TypeScript core (Node 22.6+) |
@@ -56,12 +57,43 @@ Parity with the Roblox adapter is checked against `test/expected.json` (see `doc
   `PS_ViewController` and `PS_Camera` (CineCamera, 16:9 sensor).
 - Panel at (16, 16): title, stats line (`N parts · X ms`, `· PREVIEW` while previewing), sliders for H, D, W
   and − / + buttons with step × 4. W is limited at once when D changes (`W ≤ floor(2·(D/2 − 28.4))`).
-- Keys: `1` overview, `2` eye, `3` banner, `T` top, `P` free camera (mouse look), `V` auto preview on / off, `R` reset (one rebuild per press, not throttled).
-  While previewing, keys 1/2/3/T/P/R and panel edits are ignored; `V` always works.
+- Keys: `1` overview, `2` eye, `3` banner, `T` top, `P` free camera (mouse look), `V` auto preview on / off, `R` reset (one rebuild per press, not throttled),
+  `N` thunderstorm on / off, `L` one lightning strike (needs the storm on).
+  While previewing, keys 1/2/3/T/P/R and panel edits are ignored; `V`, `N` and `L` always work.
+- Panel row under the sliders: `Storm: off/on` (accent colour while on) and `Lightning` (enabled while the storm is on).
 - Console (PIE for `ps.Preview`, editor world for `ps.Bake` / `ps.Unbake`):
   - `ps.Preview [on|off|toggle|status|sim <seconds> [dt]|perf <seconds> [flight] [quit]]` — `perf` measures real frame / rebuild times of the preview (use with `-game ... -ExecCmds="ps.Preview perf 20 quit"`); without arguments it works like `V`; `sim` runs the script
-    in virtual time and prints the steps (e.g. `ps.Preview sim` = 128 s, 1/60 s steps).
+    in virtual time and prints the steps (e.g. `ps.Preview sim` = 128 s, 1/60 s steps); the storm / strike steps are only logged there, the real storm is not touched.
   - `ps.Bake` / `ps.Unbake` — also available as buttons `Bake` / `Unbake` in the Details panel of the scene actor.
+  - `ps.Storm [on|off|toggle|status]` (without arguments = `N`) and `ps.Strike` (= `L`), PIE / game only; given in `-ExecCmds` before the level is loaded they wait for the storm actor.
+
+## Thunderstorm (T13)
+
+`PS_Storm` (`APSStormActor`, `Weather/PSStorm.h`) is in the level next to the scene; a level made before T13 gets one spawned at game start. Built-in UE only (no Fab / Marketplace content).
+- **Storm amount** eases like the web demo: `amount += (target − amount)·min(1, dt·0.6)` (≈ 2 s). Everything blends between the captured clear values (amount 0) and the full storm.
+  As soon as the amount reaches 0 (~10 s after `N`) the sky is clear: sun, sky light, atmosphere, fog, clouds, rain are exactly the level values again; only `Wetness`
+  keeps drying (~100 s), then the MPC is 0 too and the actor stops ticking until the next `SetStorm` / `Strike`. Clear weather looks as before.
+- **Sky.** A volumetric cloud disc over the courtyard (`UVolumetricCloudComponent` + `M_PS_StormClouds`: engine volume noise `VT_PerlinWorley_Balanced`, coverage grows with the amount) at `H + 78` studs, radius `(D/2 + 40)·1.15`;
+  sun ×0.25, sky light ×0.5, darker sky luminance, height fog, a post process (exposure −0.8, saturation 0.75).
+- **Rain.** `NS_PS_Rain` (lightweight Niagara, velocity-aligned streaks from the cloud, 130 studs/s) and `NS_PS_Splash` (flat rings lying on the courtyard floor, facing up, never in the well opening). The density follows the amount in the material
+  (each particle has a random key; it is drawn only while key < StormAmount); both systems are off at amount 0.
+- **Lightning.** A jagged bolt (10 segments + 1–2 branches, the Roblox kit `strike()`: top in the cloud, foot on the courtyard / forest floor, never in the well shaft) drawn as additive cylinders (`M_PS_Bolt`), a point light flash and a sky light flash
+  (timeline 0.08 on, 0.15–0.4 on, fade to 0.8 s). Random strikes every 6–12 s while the storm is on; `L` / `ps.Strike` / the panel strike at once.
+- **Wet surfaces.** `MPC_PS_Weather.Wetness` follows the amount slower (wets at rate 0.35, dries at 0.06: the stones stay wet ~1.5 min after the rain). `M_PS_Base` (all `MI_PS_*`, the ground ring and Bake output) gets darker albedo, lower roughness and puddles on faces
+  that look up (world normal Z > 0.78 + world noise), only under the cloud disc. Neon and the beam are not affected. Wetness 0 gives exactly the dry values.
+- **Preview.** The `toggle storm` / `strike` steps of the script are executed; leaving the preview puts the storm back as it was before.
+
+| Where | What (category) | Default | Meaning |
+| --- | --- | --- | --- |
+| `APSStormActor` | `StormEaseRate`, `WetRate`, `DryRate` (PS\|Storm\|Easing) | 0.6 / 0.35 / 0.06 | How fast the storm comes / the stones get wet / dry |
+| `APSStormActor` | `bAutoStrikes`, `StrikeIntervalMin/Max`, `bStrikeNeedsStorm` (PS\|Storm) | true / 6 / 12 s / true | Automatic strikes |
+| `APSStormActor` | `BoltColor`, `BoltBrightness`, `BoltGlowScale`, `BoltGlowBrightness`, `FlashIntensity`, `FlashRadiusStuds`, `SkyFlashBoost` (PS\|Storm\|Lightning) | 225,236,255 / 60 / 5 / 0.08 / 400000 / 320 / 3 | Bolt and flash look |
+| `APSStormActor` | `CloudLift`, `CloudSpread`, `CloudThickness`, `SunScale`, `SkyLightScale`, `StormSkyLuminance`, `FogDensity`, `FogHeightFalloff`, `FogColor`, `FogStartStuds`, `ExposureBias`, `Saturation` (PS\|Storm\|Sky) | 78 / 40 / 60 / 0.25 / 0.5 / … / 0.04 / 0.08 / … / 20 / −0.8 / 0.75 | Sky darkening and the cloud layer |
+| `PSWeatherAssets.cpp` | `kCloud*` (extinction, noise size, coverage, colours, drift, flash glow) | see file | Cloud look (subjective) |
+| `PSWeatherAssets.cpp` | `kRain*`, `kSplash*` (rate, size, opacity, colour, life) | 4200/s, 6×95 cm, 0.32 / 950/s | Rain density (subjective) |
+| `PSWeatherAssets.cpp` | `kWetDarken`, `kWetRoughness`, `kPuddle*`, `kWetLooks` (per material) | 0.62 / 0.32 / … | Wetness strength and puddles (subjective) |
+
+Material parameters (`CloudExtinction`, `FlashGlow`, `RainOpacity`, `RainColor`, `SplashOpacity`, `WetDarken`, `PuddleAmount`, …) can also be overridden in a material instance without regenerating.
 - Bake replaces the procedural parts with StaticMeshActors in `ParametricScene/<Group>` (labels `<Group>_<NNNN>`),
   lights / beam / ground in `ParametricScene/FX`. The scene actor is hidden and stops auto-rebuilding. One transaction (Ctrl+Z).
   Unbake restores the ISM scene and always rebuilds it (also with `bAutoRebuild` off). While the scene is baked, `Rebuild()`, `R`, `V` / `ps.Preview` are refused with a warning and the panel is inactive (sliders and buttons disabled, `BAKED` in the stats line).
@@ -104,11 +136,11 @@ and changing them breaks parity.
 
 ## Tests
 
-21 automation tests (`ParametricScenes.*`):
+24 automation tests (`ParametricScenes.*`):
 
 | Module | Tests |
 | --- | --- |
-| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail`, `Ends`, `Touch`, `Fixups` |
+| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail`, `Ends`, `Touch`, `Fixups`, `StormEasing`, `StormWorld`, `StormPreview` |
 | Editor | `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
 
 Run with the editor open: Window → Developer Tools → Session Frontend → Automation, filter `ParametricScenes`, Run.
@@ -132,7 +164,9 @@ because Node was not installed. The checksum lines match `adapters/roblox/README
 - **Not checked in PIE.** Mouse clicks on the panel, the `V` key in PIE (only `ps.Preview sim` is verified), the colour of baked parts in the rendered view.
 - **Lights are not calibrated.** `KSpot` / `KPoint` are starting values.
 - **Collision.** An ellipsoid part is a scaled sphere in UE and a block (SpecialMesh) in Roblox. Only decor is affected.
-- **Preview.** `storm` and `strike` steps are skipped, as in the Roblox sample. Exit rounds values to step 1 (`PreviewRoundStep`), so D can become odd.
+- **Preview.** `storm` and `strike` steps are executed (the Roblox sample skips them). Exit rounds values to step 1 (`PreviewRoundStep`), so D can become odd.
+- **Storm.** Rain streaks and splashes are depth-tested sprites: they do not stop at roofs (a drop under a gate roof is hidden only where the roof covers it), there are no splashes on raised surfaces (only on the courtyard floor). The clouds are a small volumetric layer, so very low or very high cameras see its edge.
+  The wet look costs a few material instructions on every lit part also in clear weather (one 3D-texture noise lookup).
 - **Constrain timing.** W is limited at once when edited in the panel (Roblox limits it on rebuild). The result is the same.
 - **Level.** `ParametricScenes.ActorLevel` saves `L_WellSanctuary`. `make_assets.ps1 -ForceLevel` recreates it.
 - **Bake leftovers.** After Unbake, empty `ParametricScene/...` folders stay in the Outliner until the level is saved.
@@ -177,10 +211,10 @@ The last block is needed: without it the cook reports "Asset Manager settings do
 Command (editor closed):
 
 ```powershell
-& "<UE 5.8>\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="<path>\ParametricScene.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -cook -stage -pak -archive -archivedirectory="<path>\Packaged" -utf8output -unattended -NoHotReloadFromIDE
+& "<UE 5.8>\Engine\Build\BatchFiles\RunUAT.bat" BuildCookRun -project="<path>\ParametricScene.uproject" -noP4 -platform=Win64 -clientconfig=Development -build -cook -stage -pak -archive -archivedirectory="D:\Unreal Projects\Parametric\Packaged" -utf8output -unattended -NoHotReloadFromIDE
 ```
 
-Takes ~5.5 min the first time (compiles the Game and Editor targets, cooks, shader compile), ~1.7 min afterwards. Result: `<Packaged>\Windows\ParametricScene.exe` (about 1 GB in total, IoStore container).
+Takes ~5.5 min the first time (compiles the Game and Editor targets, cooks, shader compile), ~1.7 min afterwards. The package directory is kept outside the UE project (example path above: `D:\Unreal Projects\Parametric\Packaged`). Result: `<Packaged>\Windows\ParametricScene.exe` (about 1 GB in total, IoStore container).
 
 Check without screenshots:
 
@@ -189,3 +223,5 @@ ParametricScene.exe -log -windowed -ResX=1280 -ResY=720 -abslog=game.log -ExecCm
 ```
 
 Expected in the log: `PSScene: parts=2728 (fixups 8) buckets=36 instances=2728 ... finiteBounds=1`, `PSPlayerController: panel shown, class=WBP_PS_Panel_C, inViewport=1`, `ps.Preview sim: 128.00 s ... loops closed=1`, and no `Failed to load` / `LoadErrors` lines. Close the game through its window (not by killing it).
+
+Storm check: `-ExecCmds="ps.Storm on,ps.Strike,ps.Storm status,ps.Preview perf 15 quit"`. Expected: `PSStorm: assets collection=MPC_PS_Weather rain=NS_PS_Rain splash=NS_PS_Splash clouds=M_PS_StormClouds bolt=M_PS_Bolt mesh=SM_PS_Cylinder`, `PSStorm: storm ON`, `PSStorm: strike 1, ...`, `PSStorm: Rain active (NS_PS_Rain)` / `Splash active (NS_PS_Splash)` once the storm passes 0.01, further strikes every 6–12 s, and no `Failed to load` lines.

@@ -9,8 +9,9 @@
 /** Numbers of the preview taken from main.client.ts. Manually changeable here (the script itself - durations, targets, spins - lives in PSWellSanctuary.cpp). */
 namespace PSPreviewConst
 {
-	/** Step kinds the sample skips ("toggle" = storm, "strike" = lightning: effects of the full kit). They take no time and change nothing. */
-	inline bool IsSkipped(EPSPreviewStepKind Kind) { return Kind == EPSPreviewStepKind::Toggle || Kind == EPSPreviewStepKind::Strike; }
+	/** Step kinds that are effects of the scene, not of the camera or the parameters: "toggle" (the storm switch) and "strike" (lightning). Since T13 they ACT
+	 *  (an action for the controller, which drives APSStormActor), but they take no script time. */
+	inline bool IsEffect(EPSPreviewStepKind Kind) { return Kind == EPSPreviewStepKind::Toggle || Kind == EPSPreviewStepKind::Strike; }
 
 	/** Rounding of every parameter on exit (main.client.ts: math.round(v) = a step of 1). Manually changeable: e.g. 2 snaps to even values. */
 	constexpr double ExitRoundStep = 1.0;
@@ -22,9 +23,14 @@ namespace PSPreviewConst
 	constexpr int32 MaxZeroTimeSteps = 4096;
 }
 
-/** What the player asks the controller to do at a moment of the script: a view step (fly + spin). Params are not actions: they are read from FPSPreviewPlayer::P. */
+/**
+ * What the player asks the controller to do at a moment of the script: a view step (fly + spin), a toggle step (Key = "storm", bOn) or a strike step.
+ * Params are not actions: they are read from FPSPreviewPlayer::P.
+ */
 struct PARAMETRICSCENESRUNTIME_API FPSPreviewAction
 {
+	/** View, Toggle or Strike (the kind of the step). */
+	EPSPreviewStepKind Kind = EPSPreviewStepKind::View;
 	/** Index of the step in FPSSceneDef::Preview. */
 	int32 StepIndex = 0;
 	/** Script time of the step, seconds from the start (exact, not the frame time). */
@@ -36,6 +42,9 @@ struct PARAMETRICSCENESRUNTIME_API FPSPreviewAction
 	/** Fly duration (the step's dur) and the spin speed afterwards, rad/s (0 when the step has none: `st.spin ?? 0`). */
 	double Dur = 0.0;
 	double Spin = 0.0;
+	/** Toggle: the switched key ("storm") and its new state. */
+	FString Key;
+	bool bOn = false;
 };
 
 /** One executed step in the optional log (the tests compare it with expected.json). */
@@ -49,7 +58,8 @@ struct PARAMETRICSCENESRUNTIME_API FPSPreviewLogEntry
 /**
  * Runs FPSSceneDef::Preview in a loop like runPreview: steps run one after another; "wait" holds the script for its dur; "view" starts a fly (reported as an
  * action) and sets the spin; "param" starts a tween of P[key] (from = the current value, ease, parallel to the script, the same key replaces the old tween);
- * "toggle" and "strike" are skipped. After the last step the script starts again from the first, at once.
+ * "toggle" and "strike" are reported as actions (the controller switches the storm / strikes; T13) and take no time. After the last step the script starts again
+ * from the first, at once.
  */
 struct PARAMETRICSCENESRUNTIME_API FPSPreviewPlayer
 {
@@ -78,7 +88,7 @@ struct PARAMETRICSCENESRUNTIME_API FPSPreviewPlayer
 	void Stop();
 
 	/**
-	 * Moves the script clock by Dt seconds: runs every step due (a step due at time T runs at exactly T, in order), appends the view steps to OutActions, then
+	 * Moves the script clock by Dt seconds: runs every step due (a step due at time T runs at exactly T, in order), appends the view / toggle / strike steps to OutActions, then
 	 * evaluates the tweens at the new time (P[key] = from + (to - from) * ease(t), t = clamp((Now - t0) / dur, 0, 1); a tween ends at t = 1). Dt = 0 runs the steps due now.
 	 */
 	void Advance(double Dt, TArray<FPSPreviewAction>& OutActions);

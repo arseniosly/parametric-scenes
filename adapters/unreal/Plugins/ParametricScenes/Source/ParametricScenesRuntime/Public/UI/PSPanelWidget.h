@@ -17,6 +17,7 @@ class APSViewController;
 class UTextBlock;
 class UPSPanelWidget;
 class APSPlayerController;
+class APSStormActor;
 
 /**
  * The look of the panel in ONE place: every number of the ScreenGui of adapters/roblox/src/client/main.client.ts (Roblox pixels = Slate units at UI scale 1; the sources are
@@ -59,8 +60,13 @@ namespace PSPanelStyle
 	constexpr float SliderThumb = 8.f;           // round handle diameter
 	constexpr float SliderRightMargin = 14.f;    // free space right of the slider (same as PadX)
 
-	/** Total panel height for a number of parameter rows (Roblox: 64 + rows * 44). */
-	constexpr float PanelHeight(int32 Rows) { return HeaderHeight + Rows * RowPitch; }
+	// ---- our addition (T13): the weather row under the parameters: "Storm: off/on" toggle and "Lightning" button, side by side, button height and corners.
+	constexpr float WeatherRowPitch = 44.f;      // extra panel height for the weather row (one row pitch)
+	constexpr float WeatherGap = 8.f;            // horizontal gap between the two buttons
+	constexpr float WeatherTextSizePx = 15.f;    // button text size (Roblox pixels, like the labels)
+
+	/** Total panel height for a number of parameter rows (Roblox: 64 + rows * 44) plus the weather row when bWeather. */
+	constexpr float PanelHeight(int32 Rows, bool bWeather = false) { return HeaderHeight + Rows * RowPitch + (bWeather ? WeatherRowPitch : 0.f); }
 }
 
 /** Slider of one parameter; forwards OnValueChanged (a user drag) to the panel. Not focusable, so the keys 1/2/3/T/P/V/R reach the game after a click. */
@@ -98,6 +104,33 @@ public:
 	TWeakObjectPtr<UPSPanelWidget> Panel;
 
 	/** Bound to OnClicked: UPSPanelWidget::StepParam(ParamIndex, Sign). Nothing to tune. */
+	UFUNCTION()
+	void HandleClick();
+};
+
+/** What a weather button of the panel does (T13). */
+UENUM()
+enum class EPSWeatherButton : uint8
+{
+	Storm,     // toggles the storm (APSStormActor::ToggleStorm, key N)
+	Lightning  // one strike (APSStormActor::Strike, key L)
+};
+
+/** A button of the weather row; forwards OnClicked to the panel. Not focusable (see UPSParamSlider). */
+UCLASS()
+class PARAMETRICSCENESRUNTIME_API UPSWeatherButton : public UButton
+{
+	GENERATED_BODY()
+public:
+	/** Constructor: InitIsFocusable(false). Nothing to tune. */
+	UPSWeatherButton();
+
+	/** Storm toggle or lightning. */
+	EPSWeatherButton Kind = EPSWeatherButton::Storm;
+	/** Owner panel. */
+	TWeakObjectPtr<UPSPanelWidget> Panel;
+
+	/** Bound to OnClicked: UPSPanelWidget::PressWeather(Kind). Nothing to tune. */
 	UFUNCTION()
 	void HandleClick();
 };
@@ -160,6 +193,14 @@ public:
 	/** Player controller that owns the input mode (set by APSPlayerController::ShowPanel; empty = GetOwningPlayer()). Used by OnCameraMode. */
 	TWeakObjectPtr<APSPlayerController> InputOwner;
 
+	/** Storm actor of the weather row (T13; empty = Controller->Storm, then the first APSStormActor of the level). Without one the weather buttons are disabled. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Links")
+	TObjectPtr<APSStormActor> Storm;
+
+	/** Show the weather row (Storm toggle + Lightning) under the parameters (T13). Manually changeable: false gives the Roblox-sized panel. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Panel")
+	bool bShowWeather = true;
+
 	// ---- operations
 
 	/**
@@ -203,6 +244,12 @@ public:
 	/** Statistics text: "N parts · X ms[ · PREVIEW]" from the last Rebuild of the scene and Controller->bPreviewing; " · BAKED" instead of PREVIEW when Scene->bBaked. */
 	FString MakeStatsText() const;
 
+	/** A weather button was pressed (T13): Storm -> Storm->ToggleStorm(), Lightning -> Storm->Strike(); the row is refreshed. Works during the preview and on a baked scene. */
+	void PressWeather(EPSWeatherButton Kind);
+
+	/** Text the storm button should show: "Storm: on" / "Storm: off". */
+	FString MakeStormText() const;
+
 	// ---- read only (tests)
 
 	/** The - / + buttons: two per parameter in the order minus, plus. */
@@ -219,6 +266,13 @@ public:
 	FString GetStatsText() const;
 	/** Text of the value label of a parameter (rounded like the sample). */
 	FString GetValueText(int32 Index) const;
+	/** The weather buttons (storm, lightning); empty when bShowWeather is false. */
+	const TArray<TObjectPtr<UPSWeatherButton>>& GetWeatherButtons() const { return WeatherButtons; }
+	/** Text currently shown on the storm button. */
+	FString GetStormButtonText() const;
+
+	/** The storm test calls RefreshStats (late link of a storm actor spawned after the panel). */
+	friend class FPSStormPreviewTest;
 
 protected:
 	virtual void NativeOnInitialized() override;
@@ -237,6 +291,12 @@ private:
 	UPROPERTY(Transient) TArray<TObjectPtr<UTextBlock>> ValueLabels;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> TitleText;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> StatsText;
+	UPROPERTY(Transient) TArray<TObjectPtr<UPSWeatherButton>> WeatherButtons;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> StormButtonText;
+	/** Last storm state shown on the row (-1 = not yet written): the button style is rewritten only when it changes. */
+	int32 ShownStorm = -1;
+	/** Writes the storm button text / accent colour and enables the buttons (storm actor present; lightning only while the storm is on). */
+	void RefreshWeather();
 
 	FPSRebuildThrottle Throttle;
 	int32 RebuildCount = 0;

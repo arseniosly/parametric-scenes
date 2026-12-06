@@ -1018,7 +1018,7 @@ namespace PSWell
 			return Pose(FVector(R * 2.4, H * 1.6 + 20.0, R * 2.2), FVector(0.0, H + 20.0, 0.0), 58.0);
 		});
 
-		// Auto-preview script. Tunable: durations (seconds), target values of the sliders, spin speeds. Storm/strike steps are kept for parity (the adapter skips them).
+		// Auto-preview script. Tunable: durations (seconds), target values of the sliders, spin speeds. Storm/strike steps drive APSStormActor (T13: the controller switches the storm and strikes).
 		// StepView: appends a "fly to view" step (View id, duration Dur seconds, spin speed Spin). Tunable: arguments at the call sites.
 		auto StepView = [](TArray<FPSPreviewStep>& Arr, const TCHAR* View, double Dur, double Spin)
 		{
@@ -1047,7 +1047,7 @@ namespace PSWell
 			St.Kind = EPSPreviewStepKind::Toggle; St.Key = Key; St.bOn = bOn;
 			Arr.Add(St);
 		};
-		// StepStrike: appends a lightning-strike step (kept for parity; the adapter skips it).
+		// StepStrike: appends a lightning-strike step (T13: one strike of APSStormActor).
 		auto StepStrike = [](TArray<FPSPreviewStep>& Arr)
 		{
 			FPSPreviewStep St;

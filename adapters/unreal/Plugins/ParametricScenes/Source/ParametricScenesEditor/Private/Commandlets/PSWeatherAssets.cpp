@@ -88,21 +88,30 @@ namespace
 		{ TEXT("Plastic"), 0.85f, 0.25f, 0.30f },
 	};
 
-	// ---- storm clouds (M_PS_StormClouds)
-	const FColor kCloudDark(72, 80, 94);        // albedo at the cloud bottom (sRGB)
-	const FColor kCloudLight(186, 194, 205);    // albedo at the cloud top (sRGB)
-	constexpr float kCloudExtinction = 0.35f;   // extinction at density 1, 1 / m (bigger = denser, darker clouds)
-	constexpr float kCloudNoiseCm = 1.0f / 1400.0f; // volume noise frequency, 1 / cm (one cell ~ 50 studs)
-	constexpr float kCloudDetailScale = 3.3f;   // second noise octave frequency x this
-	constexpr float kCloudDetailWeight = 0.35f; // share of the second octave
-	constexpr float kCloudCoverageMin = 0.25f;  // coverage at a light storm (StormAmount -> 0)
-	constexpr float kCloudCoverageMax = 0.82f;  // coverage at the full storm
-	constexpr float kCloudDriftCmPerS = 60.0f;  // wind drift of the noise, cm/s
-	constexpr float kCloudEdgeSoftness = 4.0f;  // radial edge of the disc: density x saturate((1 - r / CloudRadius) x this)
-	constexpr float kCloudBottomSoftness = 5.0f; // height profile: saturate(h x this) x saturate((1 - h) x kCloudTopSoftness)
-	constexpr float kCloudTopSoftness = 2.2f;
+	// ---- storm clouds (M_PS_StormClouds): an overcast deck to the horizon (no disc), billows of the engine volume noise. Colours of the Roblox kit (WX cloudTop /
+	// cloudMid / cloudBase). Every value marked (param) is also a material parameter (override it in a material instance without regenerating).
+	const FColor kCloudTop(186, 194, 205);      // albedo of the lit tops (sRGB, kit cloudTop)
+	const FColor kCloudMid(122, 132, 148);      // albedo of the bottom (sRGB, kit cloudMid); the underside gets darker by self-shadowing
+	const FColor kCloudBase(72, 80, 94);        // ambient tint of the underside (sRGB, kit cloudBase): emissive CloudAmbient x this, so the base never goes black
+	constexpr float kCloudExtinction = 0.15f;   // (param CloudExtinction) extinction at density 1, 1 / m: 0.15 x ~17 m of deck = optical depth ~2.5 (bigger = denser, darker)
+	constexpr float kCloudAmbient = 0.35f;      // (param CloudAmbient) strength of the underside tint (emissive; 0 = only the sun / sky light)
+	constexpr float kCloudShapeCm = 1.0f / 4500.0f; // frequency of the billows, 1 / cm (one billow ~ 45 m ~ 160 studs: readable cumulonimbus lumps over the courtyard)
+	constexpr float kCloudDetailCm = 1.0f / 1300.0f; // frequency of the eroding detail, 1 / cm
+	constexpr float kCloudErosion = 0.55f;      // (param CloudErosion) how much the detail eats the thin edges (0 = smooth blobs)
+	constexpr float kCloudCoverageMin = 0.30f;  // coverage at a light storm (StormAmount -> 0)
+	constexpr float kCloudCoverageMax = 0.80f;  // coverage at the full storm (1 = closed deck; less = more gaps between the billows)
+	constexpr float kCloudDriftCmPerS = 90.0f;  // wind drift of the noise, cm/s
+	constexpr float kCloudBottomRound = 3.0f;   // height profile saturate(h x this) x saturate((1 - h) x kCloudTopRound): rounded bottoms of the billows
+	constexpr float kCloudTopRound = 1.4f;      // ... and softer, taller tops
+	constexpr float kCloudFadeStartCm = 70000.0f; // (param CloudFadeStart) the deck starts to thin out this far from the scene (cm, 700 m) ...
+	constexpr float kCloudFadeEndCm = 200000.0f;  // (param CloudFadeEnd) ... and is gone here (2 km): no visible edge, the darkened sky and fog take over
+	constexpr float kCloudNearCm = 500.0f;      // no cloud closer than this to the camera (cm) ...
+	constexpr float kCloudNearFadeCm = 1200.0f; // ... fading in over this: a camera inside the layer (overview) still sees the scene
+	constexpr float kCloudAboveFadeCm = 1400.0f; // a camera above the cloud tops sees the deck fade out over this height (the top view looks down on the scene)
 	const FLinearColor kCloudFlashColor(0.75f, 0.82f, 1.0f); // emissive colour of the lit cloud during a flash
-	constexpr float kCloudFlashGlow = 6.0f;     // emissive strength of the flash inside the cloud
+	constexpr float kCloudFlashGlow = 1.5f;     // (param FlashGlow) the whole deck lights up during a flash ...
+	constexpr float kCloudFlashLocal = 40.0f;   // (param FlashLocal) ... and much more around the bolt (MPC FlashPos) ...
+	constexpr float kCloudFlashRadiusCm = 2200.0f; // ... within about this radius (cm): glow x 1 / (1 + (d / r)^2)
 
 	// ---- rain (M_PS_Rain + NS_PS_Rain). Spawn disc radius = PSStormConst::RainDesignRadius (shared with the actor, which scales the component to the cloud disc).
 	constexpr double kRainBandStuds = 3.0;      // height of the spawn band inside the cloud
@@ -304,10 +313,11 @@ namespace
 
 	// ===================================================== materials
 
-	// M_PS_StormClouds: volumetric cloud material (MD_Volume, additive, used with volumetric clouds). Density = volume noise (two octaves of VT_PerlinWorley_Balanced
-	// drifting with the wind) cut by a coverage that grows with StormAmount, x a height profile inside [CloudBase, CloudBase + CloudThickness], x a radial disc of CloudRadius
-	// around CloudCenter, x StormAmount. Albedo from dark (bottom) to light (top); emissive = flash colour x Flash x density (the cloud lights up from inside).
-	// Manually changeable: the kCloud* values.
+	// M_PS_StormClouds: volumetric cloud material (MD_Volume, used with volumetric clouds). An overcast deck to the horizon: billows = the large Perlin-Worley channel of
+	// VT_PerlinWorley_Balanced (drifting with the wind) shaped by a height profile (rounded bottoms, soft tops) and cut by a coverage that grows with StormAmount; the
+	// Worley detail erodes the thin edges. Faded out far from the scene (no edge), near the camera and when the camera is above the tops (the overview / top views keep
+	// the scene visible). Albedo kit cloudMid (bottom) -> cloudTop (top), self-shadowed by the sun; an emissive underside tint (kit cloudBase) keeps the base from going
+	// black; a flash lights the deck, most of all around the bolt (MPC FlashPos). Manually changeable: the kCloud* values (and the (param) ones in a material instance).
 	void MakeCloudMaterial(UMaterialParameterCollection* MPC, int32& Errors)
 	{
 		UMaterial* M = PrepareMaterial(TEXT("M_PS_StormClouds"), Errors);
@@ -320,23 +330,28 @@ namespace
 		UMaterialExpression* WP = G.WorldPos();
 		UMaterialExpression* Base = G.Coll(APSStormActor::PCloudBase);
 		UMaterialExpression* Thick = G.Coll(APSStormActor::PCloudThickness);
-		UMaterialExpression* Radius = G.Coll(APSStormActor::PCloudRadius);
 		UMaterialExpression* Center = G.Coll(APSStormActor::PCloudCenter);
 		UMaterialExpression* Amount = G.Coll(APSStormActor::PStormAmount);
 		UMaterialExpression* Flash = G.Coll(APSStormActor::PFlash);
+		UMaterialExpression* FlashPos = G.Mask(G.Coll(APSStormActor::PFlashPos), TEXT("rgb"));
+		UMaterialExpression* Cam = G.Mask(G.Coll(APSStormActor::PViewPos), TEXT("rgb")); // the player camera (the actor writes it; a pass camera would differ in the shadow map)
 
-		// height inside the layer 0..1 and the profile (soft bottom, softer top)
+		// height inside the layer 0..1 and the profile (rounded bottoms, soft tops)
 		UMaterialExpression* H = G.Sat(G.Div(G.Sub(G.Mask(WP, TEXT("b")), Base), Thick));
-		UMaterialExpression* Profile = G.Mul(G.Sat(G.Mul(H, kCloudBottomSoftness)), G.Sat(G.Mul(G.OneMinus(H), kCloudTopSoftness)));
-		// radial disc around the scene
+		UMaterialExpression* Profile = G.Mul(G.Sat(G.Mul(H, kCloudBottomRound)), G.Sat(G.Mul(G.OneMinus(H), kCloudTopRound)));
+		// masks: far from the scene (no edge), near the camera, camera above the tops
 		UMaterialExpression* Dist = G.Length(G.Sub(G.Mask(WP, TEXT("rg")), G.Mask(Center, TEXT("rg"))));
-		UMaterialExpression* Disc = G.Sat(G.Mul(G.OneMinus(G.Div(Dist, Radius)), kCloudEdgeSoftness));
-		// two octaves of the engine volume noise, drifting
+		UMaterialExpression* FadeStart = G.Scalar(TEXT("CloudFadeStart"), kCloudFadeStartCm);
+		UMaterialExpression* Far = G.OneMinus(G.Sat(G.Div(G.Sub(Dist, FadeStart), G.Sub(G.Scalar(TEXT("CloudFadeEnd"), kCloudFadeEndCm), FadeStart))));
+		UMaterialExpression* CamDist = G.Length(G.Sub(WP, Cam));
+		UMaterialExpression* Near = G.Sat(G.Div(G.Sub(CamDist, kCloudNearCm), kCloudNearFadeCm));
+		UMaterialExpression* Above = G.OneMinus(G.Sat(G.Div(G.Sub(G.Mask(Cam, TEXT("b")), G.Add(Base, Thick)), kCloudAboveFadeCm)));
+		// the engine volume noise, drifting: R = Perlin-Worley (shape), G = Worley (detail)
 		UTexture* Noise = LoadObject<UTexture>(nullptr, kCloudNoisePath);
 		if (!Noise) { UE_LOG(LogPSWeatherAssets, Error, TEXT("engine texture %s missing"), kCloudNoisePath); Errors++; return; }
 		UMaterialExpressionTime* Time = G.Node<UMaterialExpressionTime>();
 		UMaterialExpression* Drift = G.Mul(Time, G.Const3(FLinearColor(kCloudDriftCmPerS, kCloudDriftCmPerS * 0.4f, 0.f)));
-		UMaterialExpression* Uvw = G.Mul(G.Add(WP, Drift), kCloudNoiseCm);
+		UMaterialExpression* Moved = G.Add(WP, Drift);
 		const auto Sample = [&](UMaterialExpression* Coords)
 		{
 			UMaterialExpressionTextureSample* S = G.Node<UMaterialExpressionTextureSample>();
@@ -347,16 +362,22 @@ namespace
 			S->Coordinates.Connect(0, Coords);
 			return S;
 		};
-		UMaterialExpression* N1 = Sample(Uvw);
-		UMaterialExpression* N2 = Sample(G.Mul(Uvw, kCloudDetailScale));
-		UMaterialExpression* N = G.Lerp(FIn(N1, 1), FIn(N2, 1), kCloudDetailWeight);
-		// coverage: density = saturate((n - (1 - cov)) / cov)
+		UMaterialExpression* Shape = G.Mask(Sample(G.Mul(Moved, kCloudShapeCm)), TEXT("r"));
+		UMaterialExpression* Detail = G.Mask(Sample(G.Mul(Moved, kCloudDetailCm)), TEXT("g"));
+		// coverage on the profiled shape: base = saturate((shape x profile - (1 - cov)) / cov); the detail erodes the thin parts
 		UMaterialExpression* Cov = G.Lerp(kCloudCoverageMin, kCloudCoverageMax, Amount);
-		UMaterialExpression* Dens0 = G.Sat(G.Div(G.Sub(N, G.OneMinus(Cov)), Cov));
-		UMaterialExpression* Dens = G.Mul(G.Mul(G.Mul(Dens0, Profile), Disc), Amount);
+		UMaterialExpression* Base0 = G.Sat(G.Div(G.Sub(G.Mul(Shape, Profile), G.OneMinus(Cov)), Cov));
+		UMaterialExpression* Erode = G.Mul(G.Mul(G.OneMinus(Detail), G.Scalar(TEXT("CloudErosion"), kCloudErosion)), G.OneMinus(Base0));
+		UMaterialExpression* Dens0 = G.Sat(G.Sub(Base0, Erode));
+		UMaterialExpression* Dens = G.Mul(G.Mul(G.Mul(G.Mul(Dens0, Far), Near), Above), Amount);
 		UMaterialExpression* Ext = G.Mul(Dens, G.Scalar(TEXT("CloudExtinction"), kCloudExtinction));
-		UMaterialExpression* Albedo = G.Lerp(G.Const3(Lin(kCloudDark)), G.Const3(Lin(kCloudLight)), H);
-		UMaterialExpression* Glow = G.Mul(G.Mul(G.Const3(kCloudFlashColor), G.Mul(Flash, G.Scalar(TEXT("FlashGlow"), kCloudFlashGlow))), Dens);
+		UMaterialExpression* Albedo = G.Lerp(G.Const3(Lin(kCloudMid)), G.Const3(Lin(kCloudTop)), G.Sat(G.Mul(H, 1.5f)));
+		// emissive: the underside tint (strongest at the bottom) + the flash (whole deck + a hot spot around the bolt)
+		UMaterialExpression* Ambient = G.Mul(G.Mul(G.Const3(Lin(kCloudBase)), G.Scalar(TEXT("CloudAmbient"), kCloudAmbient)), G.OneMinus(G.Mul(H, 0.6f)));
+		UMaterialExpression* FlashD = G.Div(G.Length(G.Sub(WP, FlashPos)), kCloudFlashRadiusCm);
+		UMaterialExpression* Spot = G.Div(1.f, G.Add(1.f, G.Mul(FlashD, FlashD)));
+		UMaterialExpression* FlashK = G.Mul(Flash, G.Add(G.Scalar(TEXT("FlashGlow"), kCloudFlashGlow), G.Mul(Spot, G.Scalar(TEXT("FlashLocal"), kCloudFlashLocal))));
+		UMaterialExpression* Glow = G.Mul(G.Add(Ambient, G.Mul(G.Const3(kCloudFlashColor), FlashK)), Dens);
 		UMaterialEditingLibrary::ConnectMaterialProperty(Albedo, TEXT(""), MP_BaseColor);      // volume: albedo
 		UMaterialEditingLibrary::ConnectMaterialProperty(Ext, TEXT(""), MP_SubsurfaceColor);   // volume: extinction
 		UMaterialEditingLibrary::ConnectMaterialProperty(Glow, TEXT(""), MP_EmissiveColor);
@@ -702,9 +723,12 @@ namespace PSWeatherAssets
 			if (!P) { P = &MPC->ScalarParameters.AddDefaulted_GetRef(); P->ParameterName = S.Key; } // the constructor made a new id
 			P->DefaultValue = S.Value;
 		}
-		FCollectionVectorParameter* C = MPC->VectorParameters.FindByPredicate([](const FCollectionVectorParameter& X) { return X.ParameterName == APSStormActor::PCloudCenter; });
-		if (!C) { C = &MPC->VectorParameters.AddDefaulted_GetRef(); C->ParameterName = APSStormActor::PCloudCenter; }
-		C->DefaultValue = FLinearColor(0.f, 0.f, 0.f, 0.f);
+		for (const FName VName : { APSStormActor::PCloudCenter, APSStormActor::PFlashPos, APSStormActor::PViewPos })
+		{
+			FCollectionVectorParameter* C = MPC->VectorParameters.FindByPredicate([&](const FCollectionVectorParameter& X) { return X.ParameterName == VName; });
+			if (!C) { C = &MPC->VectorParameters.AddDefaulted_GetRef(); C->ParameterName = VName; }
+			C->DefaultValue = FLinearColor(0.f, 0.f, 0.f, 0.f);
+		}
 		MPC->PostEditChange(); // rebuilds the uniform buffer layout of the collection
 		if (!SaveAsset(MPC)) OutErrors++;
 		UE_LOG(LogPSWeatherAssets, Display, TEXT("%s MPC_PS_Weather: %d scalars, %d vectors"), bCreated ? TEXT("created") : TEXT("updated"), MPC->ScalarParameters.Num(), MPC->VectorParameters.Num());

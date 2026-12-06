@@ -696,6 +696,7 @@ namespace
 				C->GetPreviewRebuildCount(), P.P.FindRef(TEXT("H")), P.P.FindRef(TEXT("D")), P.P.FindRef(TEXT("W")), C->GetSpin());
 		}
 		else if (Cmd == TEXT("sim")) RunSim(C, Args);
+		else if (Cmd == TEXT("view") && Args.Num() > 1) C->FlyTo(FName(*Args[1]), 0.0); // jump to a view (overview, eye, storm, ...): screenshots / checks
 		else if (Cmd == TEXT("perf")) // ps.Preview perf <seconds> [flight] [quit]
 		{
 			const double Sec = Args.Num() > 1 ? FMath::Max(FCString::Atod(*Args[1]), 1.0) : 20.0;
@@ -707,6 +708,6 @@ namespace
 	}
 
 	FAutoConsoleCommandWithWorldAndArgs GPSPreviewCommand(TEXT("ps.Preview"),
-		TEXT("Auto preview of the parametric scene (same as the key V). ps.Preview [on|off|toggle|status|sim <seconds> [dt]|perf <seconds> [flight] [quit]]; perf measures real frame times; sim runs the script in virtual time and logs it. Game / PIE only."),
+		TEXT("Auto preview of the parametric scene (same as the key V). ps.Preview [on|off|toggle|status|view <name>|sim <seconds> [dt]|perf <seconds> [flight] [quit]]; perf measures real frame times; sim runs the script in virtual time and logs it. Game / PIE only."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunPreviewCommand));
 }

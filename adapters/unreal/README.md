@@ -65,7 +65,8 @@ Parity with the Roblox adapter is checked against `test/expected.json` (see `doc
   - `ps.Preview [on|off|toggle|status|sim <seconds> [dt]|perf <seconds> [flight] [quit]]` — `perf` measures real frame / rebuild times of the preview (use with `-game ... -ExecCmds="ps.Preview perf 20 quit"`); without arguments it works like `V`; `sim` runs the script
     in virtual time and prints the steps (e.g. `ps.Preview sim` = 128 s, 1/60 s steps); the storm / strike steps are only logged there, the real storm is not touched.
   - `ps.Bake` / `ps.Unbake` — also available as buttons `Bake` / `Unbake` in the Details panel of the scene actor.
-  - `ps.Storm [on|off|toggle|status]` (without arguments = `N`) and `ps.Strike` (= `L`), PIE / game only; given in `-ExecCmds` before the level is loaded they wait for the storm actor.
+  - `ps.Storm [on|off|toggle|status|full|clear]` (without arguments = `N`; `full` / `clear` = at once, no easing) and `ps.Strike` (= `L`), PIE / game only; given in `-ExecCmds` before the level is loaded they wait for the storm actor.
+  - Checks: `ps.Preview view <name>` (camera straight to a view), `ps.Delay <seconds> <command>` (runs the command later through the player controller, so `Shot` / `quit` work), e.g. `-ExecCmds="ps.Delay 2 ps.Storm full,ps.Delay 2.5 ps.Preview view storm,ps.Delay 8 Shot"`.
 
 ## Thunderstorm (T13)
 
@@ -73,8 +74,11 @@ Parity with the Roblox adapter is checked against `test/expected.json` (see `doc
 - **Storm amount** eases like the web demo: `amount += (target − amount)·min(1, dt·0.6)` (≈ 2 s). Everything blends between the captured clear values (amount 0) and the full storm.
   As soon as the amount reaches 0 (~10 s after `N`) the sky is clear: sun, sky light, atmosphere, fog, clouds, rain are exactly the level values again; only `Wetness`
   keeps drying (~100 s), then the MPC is 0 too and the actor stops ticking until the next `SetStorm` / `Strike`. Clear weather looks as before.
-- **Sky.** A volumetric cloud disc over the courtyard (`UVolumetricCloudComponent` + `M_PS_StormClouds`: engine volume noise `VT_PerlinWorley_Balanced`, coverage grows with the amount) at `H + 78` studs, radius `(D/2 + 40)·1.15`;
-  sun ×0.25, sky light ×0.5, darker sky luminance, height fog, a post process (exposure −0.8, saturation 0.75).
+- **Sky.** An overcast deck to the horizon (`UVolumetricCloudComponent` + `M_PS_StormClouds`): billows of the engine volume noise `VT_PerlinWorley_Balanced` (~45 m), rounded bottoms,
+  coverage grows with the amount, Roblox kit colours (cloudTop / cloudMid / cloudBase), faded out 0.7–2 km from the scene (no edge), near the player camera and when the camera is above
+  the deck (MPC `ViewPos`); the flash lights the deck from inside around the bolt (MPC `FlashPos`). Base at `H + 78` studs, 60 studs thick. While shown, the actor raises the cloud ray
+  samples (`r.VolumetricCloud.SampleMinCount` 24, `DistanceToSampleMaxCount` 1 km; restored in clear weather) and gives the sun cloud shadows (restored too).
+  Sun ×0.15, sky light ×0.8, darker sky luminance, height fog (0.03, falloff 0.3), a post process (exposure −0.8, saturation 0.75).
 - **Rain.** `NS_PS_Rain` (lightweight Niagara, velocity-aligned streaks from the cloud, 130 studs/s) and `NS_PS_Splash` (flat rings lying on the courtyard floor, facing up, never in the well opening). The density follows the amount in the material
   (each particle has a random key; it is drawn only while key < StormAmount); both systems are off at amount 0.
 - **Lightning.** A jagged bolt (10 segments + 1–2 branches, the Roblox kit `strike()`: top in the cloud, foot on the courtyard / forest floor, never in the well shaft) drawn as additive cylinders (`M_PS_Bolt`), a point light flash and a sky light flash
@@ -88,8 +92,9 @@ Parity with the Roblox adapter is checked against `test/expected.json` (see `doc
 | `APSStormActor` | `StormEaseRate`, `WetRate`, `DryRate` (PS\|Storm\|Easing) | 0.6 / 0.35 / 0.06 | How fast the storm comes / the stones get wet / dry |
 | `APSStormActor` | `bAutoStrikes`, `StrikeIntervalMin/Max`, `bStrikeNeedsStorm` (PS\|Storm) | true / 6 / 12 s / true | Automatic strikes |
 | `APSStormActor` | `BoltColor`, `BoltBrightness`, `BoltGlowScale`, `BoltGlowBrightness`, `FlashIntensity`, `FlashRadiusStuds`, `SkyFlashBoost` (PS\|Storm\|Lightning) | 225,236,255 / 60 / 5 / 0.08 / 400000 / 320 / 3 | Bolt and flash look |
-| `APSStormActor` | `CloudLift`, `CloudSpread`, `CloudThickness`, `SunScale`, `SkyLightScale`, `StormSkyLuminance`, `FogDensity`, `FogHeightFalloff`, `FogColor`, `FogStartStuds`, `ExposureBias`, `Saturation` (PS\|Storm\|Sky) | 78 / 40 / 60 / 0.25 / 0.5 / … / 0.04 / 0.08 / … / 20 / −0.8 / 0.75 | Sky darkening and the cloud layer |
-| `PSWeatherAssets.cpp` | `kCloud*` (extinction, noise size, coverage, colours, drift, flash glow) | see file | Cloud look (subjective) |
+| `APSStormActor` | `CloudLift`, `CloudSpread`, `CloudThickness`, `SunScale`, `SkyLightScale`, `StormSkyLuminance`, `FogDensity`, `FogHeightFalloff`, `FogColor`, `FogStartStuds`, `ExposureBias`, `Saturation` (PS\|Storm\|Sky) | 78 / 40 / 60 / 0.15 / 0.8 / … / 0.03 / 0.3 / … / 20 / −0.8 / 0.75 | Sky darkening and the cloud layer |
+| `APSStormActor` | `CloudViewSampleScale`, `CloudShadowSampleScale`, `CloudReflectionSampleScale`, `CloudTraceMaxKm`, `CloudSampleMinCount`, `CloudDistanceToSampleMaxKm`, `CloudBottomOcclusion`, `bCloudShadowsOnScene`, `CloudShadowOnSurface`, `CloudShadowExtentKm` (PS\|Storm\|Clouds) | 1 / 1 / 0.5 / 2.5 km / 24 / 1 km / 0.3 / true / 0.85 / 1 km | Cloud smoothness vs cost (more samples = smoother, slower; `CloudSampleMinCount` 0 / `CloudDistanceToSampleMaxKm` 0 = leave the engine values), shadow of the deck on the scene |
+| `PSWeatherAssets.cpp` | `kCloud*`: `kCloudShapeCm` (billow size, 1/4500 cm), `kCloudDetailCm`, `kCloudCoverageMin/Max` (0.30 / 0.80), `kCloudBottomRound` / `kCloudTopRound` (3 / 1.4), `kCloudTop/Mid/Base` (kit colours), `kCloudDriftCmPerS` (90), `kCloudNear*` / `kCloudAboveFadeCm`, `kCloudFlashRadiusCm` (2200); material parameters `CloudExtinction` 0.15, `CloudAmbient` 0.35, `CloudErosion` 0.55, `CloudFadeStart` / `CloudFadeEnd` (700 m / 2 km), `FlashGlow` 1.5, `FlashLocal` 40 (override in a material instance) | see file | Cloud look (subjective) |
 | `PSWeatherAssets.cpp` | `kRain*`, `kSplash*` (rate, size, opacity, colour, life) | 4200/s, 6×95 cm, 0.32 / 950/s | Rain density (subjective) |
 | `PSWeatherAssets.cpp` | `kWetDarken`, `kWetRoughness`, `kPuddle*`, `kWetLooks` (per material) | 0.62 / 0.32 / … | Wetness strength and puddles (subjective) |
 

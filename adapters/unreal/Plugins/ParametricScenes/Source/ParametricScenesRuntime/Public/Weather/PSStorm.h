@@ -1,7 +1,7 @@
 // Thunderstorm of the Unreal adapter (task T13, docs/ue-port/spec.md section 13). Counterpart of the StormFX / WX block and strike() of the Roblox kit
 // (branch roblox-kit, src/client/SanctuaryEditor.client.luau, keys N / L) and of the storm group / strike() of apps/web/src/main.ts.
 //
-// One actor, APSStormActor (label PS_Storm in L_WellSanctuary), owns everything the storm needs: a volumetric cloud disc over the courtyard, an exponential
+// One actor, APSStormActor (label PS_Storm in L_WellSanctuary), owns everything the storm needs: a volumetric overcast deck to the horizon, an exponential
 // height fog, a post-process volume (exposure / saturation), two Niagara systems (rain streaks, splashes on the courtyard floor), the lightning bolt
 // (an instanced mesh of glowing segments) and the flash light. Clear weather is the level as it was: at storm amount 0 every storm component is hidden
 // and every touched value of the level (sun, sky light, sky atmosphere, the material parameter collection) is back at its captured value.
@@ -37,7 +37,7 @@ namespace PSStormConst
 	constexpr double CloudLift = 78.0;
 	/** How far the cloud layer reaches past the wall, studs (WX.cloudSpread). */
 	constexpr double CloudSpread = 40.0;
-	/** Radius of the cloud disc = (R + CloudSpread) x this (web: cloud positions up to 1.15 of the layer radius). */
+	/** Radius of the rain / strike / wet disc = (R + CloudSpread) x this (web: cloud positions up to 1.15 of the layer radius); the visible deck itself reaches the horizon. */
 	constexpr double CloudDiscScale = 1.15;
 	/** Pause between two automatic strikes, seconds (WX.strikeEvery). */
 	constexpr double StrikeEveryMin = 6.0, StrikeEveryMax = 12.0;
@@ -180,11 +180,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky", meta = (ClampMin = "5"))
 	double CloudThickness = PSStormConst::CloudThickness;
 
-	/** Sun and sky light at full storm, as a fraction of their clear-weather intensity (web: sun 2.4 -> 1.2 = 0.5; darker here because UE has auto exposure). */
+	/** Sun and sky light at full storm, as a fraction of their clear-weather intensity (web: sun 2.4 -> 1.2 = 0.5). Here the sun drops more and the sky light less:
+	 *  under a storm deck the light is diffuse (soft, no sharp shadows), and the auto exposure keeps the overall level. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky", meta = (ClampMin = "0", ClampMax = "1"))
-	double SunScale = 0.25;
+	double SunScale = 0.15;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky", meta = (ClampMin = "0", ClampMax = "1"))
-	double SkyLightScale = 0.5;
+	double SkyLightScale = 0.8;
 
 	/** Sky atmosphere luminance at full storm (multiplies the sky; clear = the level's own value). Greyer and darker = a heavier storm sky. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky")
@@ -192,13 +193,49 @@ public:
 
 	/** Height fog at full storm: density, height falloff, colour (linear; web SKY_STORM #7b8794), start distance in studs. The fog is hidden in clear weather. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky", meta = (ClampMin = "0"))
-	double FogDensity = 0.04;
+	double FogDensity = 0.03;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky", meta = (ClampMin = "0.001"))
-	double FogHeightFalloff = 0.08;
+	double FogHeightFalloff = 0.3;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky")
 	FLinearColor FogColor = FLinearColor(0.20f, 0.24f, 0.29f, 1.0f);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky", meta = (ClampMin = "0"))
 	double FogStartStuds = 20.0;
+
+	// ---- cloud rendering quality (the deck is thin, 60 studs ~ 17 m, while the engine sizes its ray march for kilometre-thick skies: without these the ray gets
+	// 2 samples and the clouds look grainy). Applied in Start (component) and while the clouds are shown (console variables; the previous values come back in clear weather).
+
+	/** Samples along a view ray, x the engine default (UVolumetricCloudComponent::ViewSampleCountScale). More = smoother and slower. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0.05", ClampMax = "8"))
+	double CloudViewSampleScale = 1.0;
+	/** Samples of the sun shadow ray inside the cloud, x the engine default (ShadowViewSampleCountScale). Fewer = flatter, faster. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0.05", ClampMax = "8"))
+	double CloudShadowSampleScale = 1.0;
+	/** Samples in the sky-light reflection capture, x the engine default (ReflectionViewSampleCountScale); the capture is low-res, keep it low. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0.05", ClampMax = "8"))
+	double CloudReflectionSampleScale = 0.5;
+	/** How far the rays trace the deck, km (TracingMaxDistance). The material fades the deck out at CloudFadeEnd 2 km: more is wasted. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0.1"))
+	double CloudTraceMaxKm = 2.5;
+	/** r.VolumetricCloud.SampleMinCount while the clouds are shown: every ray gets at least this many samples (engine default 2 = the grain). 0 = leave the variable alone. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0", ClampMax = "128"))
+	int32 CloudSampleMinCount = 24;
+	/** r.VolumetricCloud.DistanceToSampleMaxCount while the clouds are shown, km: a ray this long gets the full sample count (engine default 15 km, far too long
+	 *  for this deck). 0 = leave the variable alone. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0"))
+	double CloudDistanceToSampleMaxKm = 1.0;
+	/** How much the deck darkens the sky light from below (SkyLightCloudBottomOcclusion, 0..1): the courtyard under the storm is lit less from the sky. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0", ClampMax = "1"))
+	double CloudBottomOcclusion = 0.3;
+	/** The deck shadows the scene while it is shown (the sun gets Cast Cloud Shadows; its own values come back in clear weather): no sharp sun shadows under a
+	 *  closed storm sky, lighter patches under the gaps. false = the sun is left alone. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds")
+	bool bCloudShadowsOnScene = true;
+	/** Strength of that shadow on the ground, 0..1 (CloudShadowOnSurfaceStrength of the sun). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "0", ClampMax = "1"))
+	double CloudShadowOnSurface = 0.85;
+	/** Size of the cloud shadow map around the camera, km (CloudShadowExtent of the sun; the engine default 150 km blurs a deck this small away; min 1). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Clouds", meta = (ClampMin = "1"))
+	double CloudShadowExtentKm = 1.0;
 
 	/** Post process at full storm: exposure bias (EV, negative = darker; the auto exposure would otherwise undo the dimming) and colour saturation. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Storm|Sky")
@@ -250,6 +287,8 @@ public:
 	static const FName PWellRadius;
 	static const FName PCourtRadius;
 	static const FName PCloudCenter;
+	static const FName PFlashPos;
+	static const FName PViewPos;
 	/** Asset paths used when the properties are empty. */
 	static const TCHAR* const WeatherCollectionPath;
 	static const TCHAR* const RainSystemPath;
@@ -287,6 +326,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "PS")
 	void SetStorm(bool bOn);
 
+	/** ps.Storm full / clear: the switch AND the amount / wetness at once (no easing; screenshots and checks). Wakes the tick. */
+	UFUNCTION(BlueprintCallable, Category = "PS")
+	void SetStormInstant(bool bOn);
 	/** Key N / panel Storm / ps.Storm toggle: SetStorm(!bStormOn). */
 	UFUNCTION(BlueprintCallable, Category = "PS")
 	void ToggleStorm();
@@ -349,6 +391,15 @@ private:
 	float BaseSunIntensity = 0.f, BaseSkyIntensity = 0.f;
 	FLinearColor BaseSkyLuminance = FLinearColor::White;
 
+	/** Cloud console variables: set while the clouds are shown, the values found before are restored in clear weather (SetCloudConsoleVars). */
+	bool bCloudVarsSet = false;
+	int32 SavedSampleMinCount = 0;
+	float SavedDistanceToSampleMax = 0.f;
+	/** Sun cloud-shadow values found before the storm (SetSunCloudShadows). */
+	bool bSunShadowsSet = false;
+	bool bSavedCastCloudShadows = false;
+	float SavedCloudShadowOnSurface = 0.f, SavedCloudShadowExtent = 0.f;
+
 	/** Layout written last time (the clouds / rain / splash transforms and the MPC are rewritten only when it changes). */
 	FPSStormLayout AppliedLayout;
 	bool bLayoutApplied = false;
@@ -368,6 +419,15 @@ private:
 	void CaptureBase();
 	/** Writes the current amount / wetness / flash to the components, the level lights and the material parameter collection. */
 	void ApplyToWorld();
+	/** Hands the PS|Storm|Clouds quality values to the cloud component (Start). */
+	void ApplyCloudQuality();
+	/** bOn: remembers and sets the cloud console variables (CloudSampleMinCount, CloudDistanceToSampleMaxKm); false: puts the remembered values back. */
+	void SetCloudConsoleVars(bool bOn);
+	/** bOn: remembers the sun cloud-shadow values and sets bCloudShadowsOnScene / CloudShadowOnSurface / CloudShadowExtentKm; false: puts them back. */
+	void SetSunCloudShadows(bool bOn);
+	/** The player camera position for the cloud material (MPC ViewPos: the deck fades near the camera and when the camera is above it); far below the scene
+	 *  when there is no player camera (no fade). */
+	FVector ViewPosCm() const;
 	/** Writes the clear-weather state exactly once (components hidden, captured values back, MPC zero). */
 	void ApplyClear();
 	/** Moves / scales the clouds, rain and splashes and writes the layout parameters of the MPC for the layout L. */

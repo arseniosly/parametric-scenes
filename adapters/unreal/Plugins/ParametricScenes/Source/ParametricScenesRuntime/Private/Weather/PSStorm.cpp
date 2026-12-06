@@ -6,6 +6,7 @@
 #include "Adapter/PSSceneActor.h"
 #include "Scenes/PSWellSanctuary.h"
 
+#include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LightComponent.h"
@@ -19,7 +20,10 @@
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Camera/PlayerCameraManager.h"
+#include "GameFramework/PlayerController.h"
 #include "EngineUtils.h"
+#include "Containers/Ticker.h"
 #include "HAL/IConsoleManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -40,6 +44,8 @@ const FName APSStormActor::PCloudRadius(TEXT("CloudRadius"));
 const FName APSStormActor::PWellRadius(TEXT("WellRadius"));
 const FName APSStormActor::PCourtRadius(TEXT("CourtRadius"));
 const FName APSStormActor::PCloudCenter(TEXT("CloudCenter"));
+const FName APSStormActor::PFlashPos(TEXT("FlashPos"));
+const FName APSStormActor::PViewPos(TEXT("ViewPos"));
 
 // Asset paths (made by PSMakeAssets). Change together with the commandlet.
 const TCHAR* const APSStormActor::WeatherCollectionPath = TEXT("/ParametricScenes/Materials/MPC_PS_Weather.MPC_PS_Weather");
@@ -299,12 +305,74 @@ void APSStormActor::Start()
 	ResolveLinks();
 	ResolveAssets();
 	CaptureBase();
+	ApplyCloudQuality();
 	NextStrikeIn = NextInterval();
 	bClearApplied = false;
 	if (Amount <= 0.0 && Wetness <= 0.0) ApplyClear(); else ApplyToWorld();
 	UE_LOG(LogPSStorm, Display, TEXT("PSStorm: started, storm=%d, scene=%s, sun=%s, sky=%s, atmosphere=%s"), bStormOn ? 1 : 0, *GetNameSafe(Scene), *GetNameSafe(Sun), *GetNameSafe(SkyLight), *GetNameSafe(Atmosphere));
 	if (GPendingStorm >= 0) { SetStorm(GPendingStorm == 1); GPendingStorm = -1; }
 	for (; GPendingStrikes > 0; GPendingStrikes--) Strike();
+}
+
+// Cloud component quality: samples per view / shadow / reflection ray, trace distance, sky light occlusion. Manually changeable: the PS|Storm|Clouds properties.
+void APSStormActor::ApplyCloudQuality()
+{
+	if (!Clouds) return;
+	Clouds->SetViewSampleCountScale(static_cast<float>(CloudViewSampleScale));
+	Clouds->SetShadowViewSampleCountScale(static_cast<float>(CloudShadowSampleScale));
+	Clouds->SetReflectionViewSampleCountScale(static_cast<float>(CloudReflectionSampleScale));
+	Clouds->SetShadowReflectionViewSampleCountScale(static_cast<float>(CloudReflectionSampleScale));
+	Clouds->SetTracingMaxDistance(static_cast<float>(CloudTraceMaxKm));
+	Clouds->SetSkyLightCloudBottomOcclusion(static_cast<float>(CloudBottomOcclusion));
+	Clouds->SetStopTracingTransmittanceThreshold(0.01f);
+}
+
+// The engine sizes the cloud ray march for thick skies: SampleMinCount (default 2) samples on short rays and the full count only at DistanceToSampleMaxCount
+// (default 15 km). The thin storm deck needs more on short rays; the console variables are global, so they are set only while the clouds are shown and the
+// values found before come back afterwards. Manually changeable: CloudSampleMinCount, CloudDistanceToSampleMaxKm (0 = leave the variable alone).
+void APSStormActor::SetCloudConsoleVars(bool bOn)
+{
+	if (bOn == bCloudVarsSet) return; // called every frame from ApplyToWorld: only a change does anything
+	IConsoleVariable* MinCount = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.SampleMinCount"));
+	IConsoleVariable* MaxDist = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"));
+	bCloudVarsSet = bOn;
+	if (bOn)
+	{
+		if (MinCount) { SavedSampleMinCount = MinCount->GetInt(); if (CloudSampleMinCount > 0) MinCount->Set(CloudSampleMinCount, ECVF_SetByCode); }
+		if (MaxDist) { SavedDistanceToSampleMax = MaxDist->GetFloat(); if (CloudDistanceToSampleMaxKm > 0.0) MaxDist->Set(static_cast<float>(CloudDistanceToSampleMaxKm), ECVF_SetByCode); }
+	}
+	else
+	{
+		if (MinCount && CloudSampleMinCount > 0) MinCount->Set(SavedSampleMinCount, ECVF_SetByCode);
+		if (MaxDist && CloudDistanceToSampleMaxKm > 0.0) MaxDist->Set(SavedDistanceToSampleMax, ECVF_SetByCode);
+	}
+}
+
+// The sun casts the deck shadow on the scene while the clouds are shown (fields without setters: written, then the render state is marked dirty), the values found
+// before come back in clear weather. Manually changeable: bCloudShadowsOnScene, CloudShadowOnSurface, CloudShadowExtentKm.
+void APSStormActor::SetSunCloudShadows(bool bOn)
+{
+	UDirectionalLightComponent* L = Sun ? Cast<UDirectionalLightComponent>(Sun->GetLightComponent()) : nullptr;
+	if (!L || bOn == bSunShadowsSet) return;
+	if (bOn && !bCloudShadowsOnScene) return;
+	bSunShadowsSet = bOn;
+	if (bOn)
+	{
+		bSavedCastCloudShadows = L->bCastCloudShadows;
+		SavedCloudShadowOnSurface = L->CloudShadowOnSurfaceStrength;
+		SavedCloudShadowExtent = L->CloudShadowExtent;
+		L->bCastCloudShadows = true;
+		L->CloudShadowOnSurfaceStrength = static_cast<float>(CloudShadowOnSurface);
+		L->CloudShadowExtent = static_cast<float>(FMath::Max(CloudShadowExtentKm, 1.0));
+	}
+	else
+	{
+		L->bCastCloudShadows = bSavedCastCloudShadows;
+		L->CloudShadowOnSurfaceStrength = SavedCloudShadowOnSurface;
+		L->CloudShadowExtent = SavedCloudShadowExtent;
+	}
+	L->MarkRenderStateDirty();
+	UE_LOG(LogPSStorm, Display, TEXT("PSStorm: sun cloud shadows %s (strength on surface %.2f, extent %.1f km, atmosphere sun %d)"), bOn ? TEXT("on") : TEXT("off"), L->CloudShadowOnSurfaceStrength, L->CloudShadowExtent, L->IsUsedAsAtmosphereSunLight() ? 1 : 0);
 }
 
 // BeginPlay: Start in the game. Nothing to tune.
@@ -351,6 +419,16 @@ void APSStormActor::SetStorm(bool bOn)
 	UE_LOG(LogPSStorm, Display, TEXT("PSStorm: storm %s (amount %.3f, wetness %.3f)"), bOn ? TEXT("ON") : TEXT("OFF"), Amount, Wetness);
 }
 
+// Switch plus amount / wetness snapped to the target (no easing), written to the level at once. Nothing to tune.
+void APSStormActor::SetStormInstant(bool bOn)
+{
+	SetStorm(bOn);
+	Amount = bOn ? 1.0 : 0.0;
+	Wetness = Amount;
+	SetActorTickEnabled(true);
+	ApplyToWorld();
+}
+
 // Key N. Nothing to tune.
 void APSStormActor::ToggleStorm()
 {
@@ -369,6 +447,9 @@ bool APSStormActor::Strike()
 	const FVector Top = Segs.Num() > 0 ? Segs[0].A : Foot;
 	const FVector Origin = Scene ? Scene->GetActorLocation() : FVector::ZeroVector;
 	FlashPosCm = Origin + PSConvert::ToUE(FMath::Lerp(Top, Foot, kFlashAlong));
+	// the cloud material glows most around the top of the bolt (inside the deck)
+	const FVector CloudFlash = Origin + PSConvert::ToUE(Top);
+	SetMPCVector(PFlashPos, FLinearColor(CloudFlash.X, CloudFlash.Y, CloudFlash.Z, 0.0));
 	DrawBolt(Segs);
 	bBoltActive = true;
 	BoltAge = 0.0;
@@ -445,6 +526,15 @@ void APSStormActor::Update(double Dt)
 	ApplyToWorld();
 }
 
+// The first local player camera; without one (editor world, tests) a point 1 km below the scene, where the material fades nothing. Nothing to tune.
+FVector APSStormActor::ViewPosCm() const
+{
+	const UWorld* W = GetWorld();
+	const APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+	if (PC && PC->PlayerCameraManager) return PC->PlayerCameraManager->GetCameraLocation();
+	return (Scene ? Scene->GetActorLocation() : FVector::ZeroVector) - FVector(0.0, 0.0, 100000.0);
+}
+
 // Writes one MPC scalar of this world. Nothing to tune.
 void APSStormActor::SetMPC(FName Name, float Value)
 {
@@ -473,6 +563,8 @@ void APSStormActor::ApplyLayout(const FPSStormLayout& L)
 	{
 		Clouds->SetLayerBottomAltitude(static_cast<float>(BaseCm / 100000.0));
 		Clouds->SetLayerHeight(static_cast<float>(FMath::Max(ThickCm / 100000.0, 0.001)));
+		// the sun shadow ray inside the deck: twice its thickness (the engine default 15 km spreads the shadow samples over kilometres of empty sky)
+		Clouds->SetShadowTracingDistance(static_cast<float>(FMath::Max(2.0 * ThickCm / 100000.0, 0.01)));
 	}
 	if (Rain)
 	{
@@ -505,6 +597,8 @@ void APSStormActor::ApplyClear()
 	ClearBolt();
 	if (Fog) { Fog->SetFogDensity(0.f); Fog->SetVisibility(false); }
 	if (Clouds) Clouds->SetVisibility(false);
+	SetCloudConsoleVars(false);
+	SetSunCloudShadows(false);
 	if (PostFX) PostFX->BlendWeight = 0.f;
 	if (Rain) { if (Rain->IsActive()) Rain->DeactivateImmediate(); Rain->SetVisibility(false); }
 	if (Splash) { if (Splash->IsActive()) Splash->DeactivateImmediate(); Splash->SetVisibility(false); }
@@ -541,6 +635,14 @@ void APSStormActor::ApplyToWorld()
 		Fog->SetFogInscatteringColor(FogColor);
 	}
 	if (Clouds) Clouds->SetVisibility(bSky);
+	SetCloudConsoleVars(bSky);
+	SetSunCloudShadows(bSky);
+	if (bSky)
+	{
+		// the cloud material fades by this position, not by the view of the pass: the sun shadow map of the clouds (a view from the sun) must see the same deck
+		const FVector V = ViewPosCm();
+		SetMPCVector(PViewPos, FLinearColor(V.X, V.Y, V.Z, 0.0));
+	}
 	if (PostFX)
 	{
 		PostFX->BlendWeight = A;
@@ -626,6 +728,8 @@ namespace
 		if (Cmd == TEXT("on")) S->SetStorm(true);
 		else if (Cmd == TEXT("off")) S->SetStorm(false);
 		else if (Cmd == TEXT("toggle")) S->ToggleStorm();
+		else if (Cmd == TEXT("full")) S->SetStormInstant(true);
+		else if (Cmd == TEXT("clear")) S->SetStormInstant(false);
 		else if (Cmd == TEXT("status"))
 		{
 			const FPSStormLayout L = S->GetLayout();
@@ -633,7 +737,7 @@ namespace
 				S->bStormOn ? 1 : 0, S->GetStormAmount(), S->GetWetness(), S->GetFlash(), S->IsBoltActive() ? 1 : 0, S->GetStrikeCount(), S->GetNextStrikeIn(), S->IsClear() ? 1 : 0,
 				L.CloudBaseY, L.CloudRadius, S->Rain && S->Rain->IsActive() ? 1 : 0, S->Splash && S->Splash->IsActive() ? 1 : 0);
 		}
-		else UE_LOG(LogPSStorm, Warning, TEXT("ps.Storm: unknown argument '%s' (on | off | toggle | status)"), *Cmd);
+		else UE_LOG(LogPSStorm, Warning, TEXT("ps.Storm: unknown argument '%s' (on | off | toggle | full | clear | status)"), *Cmd);
 	}
 
 	// ps.Strike: one lightning strike (key L). Before the game world exists the strike waits for the first storm actor. Nothing to tune (bStrikeNeedsStorm decides
@@ -646,8 +750,31 @@ namespace
 	}
 
 	FAutoConsoleCommandWithWorldAndArgs GPSStormCommand(TEXT("ps.Storm"),
-		TEXT("Thunderstorm of the parametric scene (same as the key N). ps.Storm [on|off|toggle|status]. Game / PIE only."),
+		TEXT("Thunderstorm of the parametric scene (same as the key N). ps.Storm [on|off|toggle|full|clear|status] (full / clear = at once, no easing). Game / PIE only."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunStormCommand));
+	// ps.Delay <seconds> <command ...>: runs the console command later in the first game world (core ticker, real time). For -ExecCmds sequences that need the game to run
+	// first (screenshots after the storm / the camera settled). Nothing to tune.
+	void RunDelayCommand(const TArray<FString>& Args, UWorld* World)
+	{
+		if (Args.Num() < 2) { UE_LOG(LogPSStorm, Warning, TEXT("ps.Delay <seconds> <command ...>")); return; }
+		const float Seconds = FMath::Max(FCString::Atof(*Args[0]), 0.f);
+		FString Cmd;
+		for (int32 I = 1; I < Args.Num(); I++) { if (I > 1) Cmd += TEXT(" "); Cmd += Args[I]; }
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Cmd](float) -> bool
+		{
+			UWorld* Target = nullptr;
+			if (GEngine) for (const FWorldContext& Ctx : GEngine->GetWorldContexts()) if (Ctx.World() && Ctx.World()->IsGameWorld()) { Target = Ctx.World(); break; }
+			UE_LOG(LogPSStorm, Display, TEXT("ps.Delay: %s"), *Cmd);
+			// through the local player (its viewport client handles Shot / HighResShot / quit), else the engine
+			if (APlayerController* PC = Target ? Target->GetFirstPlayerController() : nullptr) PC->ConsoleCommand(Cmd, true);
+			else if (GEngine) GEngine->Exec(Target, *Cmd);
+			return false; // once
+		}), Seconds);
+	}
+
+	FAutoConsoleCommandWithWorldAndArgs GPSDelayCommand(TEXT("ps.Delay"),
+		TEXT("ps.Delay <seconds> <command ...>: runs a console command later (for -ExecCmds sequences, e.g. screenshots)."),
+		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunDelayCommand));
 	FAutoConsoleCommandWithWorldAndArgs GPSStrikeCommand(TEXT("ps.Strike"),
 		TEXT("One lightning strike (same as the key L; needs the storm on). Game / PIE only."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunStrikeCommand));

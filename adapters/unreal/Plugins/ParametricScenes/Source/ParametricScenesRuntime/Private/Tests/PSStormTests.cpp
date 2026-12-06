@@ -29,6 +29,7 @@
 #include "Engine/Engine.h"
 #include "Engine/SkyLight.h"
 #include "Engine/World.h"
+#include "HAL/IConsoleManager.h"
 #include "InputActionValue.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "NiagaraComponent.h"
@@ -90,6 +91,8 @@ namespace
 		bool bFog = false, bClouds = false, bRain = false, bSplash = false, bRainShown = false, bSplashShown = false, bBolt = false, bFlash = false;
 		float FogDensity = 0.f, PostWeight = 0.f, FlashIntensity = 0.f;
 		int32 BoltInstances = 0, Parts = 0;
+		bool bSunCloudShadows = false;
+		float SunCloudShadowOnSurface = 0.f, SunCloudShadowExtent = 0.f, CloudSampleMinCount = 0.f, CloudDistanceToSampleMax = 0.f;
 
 		// Reads the look of the world. Nothing to tune.
 		static FLevelLook Of(const FStormWorld& W)
@@ -107,6 +110,11 @@ namespace
 			L.bBolt = S->Bolt->IsVisible(); L.BoltInstances = S->Bolt->GetInstanceCount();
 			L.bFlash = S->FlashLight->IsVisible(); L.FlashIntensity = S->FlashLight->Intensity;
 			L.Parts = W.Scene ? W.Scene->LastPartCount : 0;
+			const UDirectionalLightComponent* D = Cast<UDirectionalLightComponent>(W.Sun->GetLightComponent());
+			L.bSunCloudShadows = D && D->bCastCloudShadows; L.SunCloudShadowOnSurface = D ? D->CloudShadowOnSurfaceStrength : 0.f; L.SunCloudShadowExtent = D ? D->CloudShadowExtent : 0.f;
+			const IConsoleVariable* MinCount = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.SampleMinCount"));
+			const IConsoleVariable* MaxDist = IConsoleManager::Get().FindConsoleVariable(TEXT("r.VolumetricCloud.DistanceToSampleMaxCount"));
+			L.CloudSampleMinCount = MinCount ? MinCount->GetFloat() : 0.f; L.CloudDistanceToSampleMax = MaxDist ? MaxDist->GetFloat() : 0.f;
 			return L;
 		}
 		// Exact comparison, every difference named in the test log.
@@ -123,6 +131,8 @@ namespace
 			T.TestTrue(Tag + TEXT(": no bolt"), bBolt == O.bBolt && BoltInstances == O.BoltInstances);
 			T.TestTrue(Tag + TEXT(": no flash light"), bFlash == O.bFlash && FlashIntensity == O.FlashIntensity);
 			T.TestTrue(Tag + TEXT(": scene parts"), Parts == O.Parts);
+			T.TestTrue(Tag + TEXT(": sun cloud shadows"), bSunCloudShadows == O.bSunCloudShadows && SunCloudShadowOnSurface == O.SunCloudShadowOnSurface && SunCloudShadowExtent == O.SunCloudShadowExtent);
+			T.TestTrue(Tag + TEXT(": cloud console variables"), CloudSampleMinCount == O.CloudSampleMinCount && CloudDistanceToSampleMax == O.CloudDistanceToSampleMax);
 		}
 	};
 
@@ -215,6 +225,12 @@ bool FPSStormWorldTest::RunTest(const FString& Parameters)
 	FLevelLook Before;
 	Before.Sun = W.Sun->GetLightComponent()->Intensity; Before.Sky = W.Sky->GetLightComponent()->Intensity; Before.Luminance = W.Atmo->GetComponent()->SkyLuminanceFactor;
 	Before.Parts = W.Scene->LastPartCount;
+	{
+		// the sun cloud shadows and the cloud console variables as the level / engine had them (the storm must give them back)
+		const FLevelLook Raw = FLevelLook::Of(W);
+		Before.bSunCloudShadows = Raw.bSunCloudShadows; Before.SunCloudShadowOnSurface = Raw.SunCloudShadowOnSurface; Before.SunCloudShadowExtent = Raw.SunCloudShadowExtent;
+		Before.CloudSampleMinCount = Raw.CloudSampleMinCount; Before.CloudDistanceToSampleMax = Raw.CloudDistanceToSampleMax;
+	}
 	S->Start();
 	TestTrue(TEXT("linked to the scene / sun / sky / atmosphere"), S->Scene == W.Scene && S->Sun == W.Sun && S->SkyLight == W.Sky && S->Atmosphere == W.Atmo);
 	TestTrue(TEXT("assets resolved (MPC, rain, splash, clouds, bolt)"), S->WeatherCollection && S->RainSystem && S->SplashSystem && S->CloudMaterial && S->BoltMaterial && S->BoltMesh);

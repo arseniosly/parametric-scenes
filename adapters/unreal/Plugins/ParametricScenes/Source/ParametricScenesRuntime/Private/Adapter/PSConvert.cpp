@@ -1,5 +1,6 @@
 // Implementation of PSConvert.h (Roblox -> Unreal conversion, docs/ue-port/spec.md section 3).
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSPatches.h"
 
 namespace PSConvert
 {
@@ -67,10 +68,17 @@ namespace PSConvert
 		return FTransform(ToUERotation(Cf), ToUE(Cf.P), Scale);
 	}
 
-	// Primitive -> transform; unpacks the 12-number frame. Nothing to tune.
+	// Primitive -> transform; unpacks the 12-number frame. A unit template (PSPatches rocks / tufts) is scaled like a block. Nothing to tune.
 	FTransform ToUETransform(const FPSPrimitive& Prim)
 	{
-		return ToUETransform(FPSCFrame::FromArray(Prim.Cf), Prim.Size, Prim.Shape);
+		const bool bUnit = Prim.Shape == EPSShape::Template && IsUnitTemplate(Prim.Template);
+		return ToUETransform(FPSCFrame::FromArray(Prim.Cf), Prim.Size, bUnit ? EPSShape::Block : Prim.Shape);
+	}
+
+	// The unit-mesh template ids (see the header): the names live in PSPatches (kRockTemplates / kTuftTemplate). Nothing to tune here.
+	bool IsUnitTemplate(const FString& TemplateId)
+	{
+		return TemplateId == PSPatches::kRockTemplates[0] || TemplateId == PSPatches::kRockTemplates[1] || TemplateId == PSPatches::kTuftTemplate;
 	}
 
 	// UE transform -> Roblox frame and size (inverse of ToUETransform, for tests). Nothing to tune.

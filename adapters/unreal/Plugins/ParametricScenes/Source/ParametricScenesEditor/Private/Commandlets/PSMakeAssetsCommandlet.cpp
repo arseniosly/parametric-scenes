@@ -8,6 +8,8 @@
 //   SM_PS_Transom     extrusion of the half disc above the doors (transomGeometry), same conversion.
 //   SM_PS_BeamCone    truncated cone along +X from 0 to 100, open ends, UV.x = along the length 0..1.
 //   SM_PS_GroundRing  ring in the XY plane, top at z = 0, goes down by the ring depth; top + inner + outer walls.
+//   SM_PS_Rock, SM_PS_Rock2  faceted boulders in the unit box (PSPatches::MakeRockMesh variant 0 / 1), flat normals; SM_PS_Tuft  grass tuft (PSPatches::MakeTuftMesh).
+//                     Unit meshes scaled by the part size (PSConvert::IsUnitTemplate); they replace the forest-floor patches (T14). Decor only: no collision.
 // Collision decision: Cube (box), Sphere (sphere) and Cylinder (one convex hull) get SIMPLE shapes, cheap for thousands of instances.
 // ArchBlock (the arch opening is a hole), Transom (half disc) and GroundRing (a ring with a hole) are NOT convex, so they use their own triangles
 // ("use complex as simple"); they have few instances (6 gate blocks, 6 transoms, 1 ring). The BeamCone has none. Decor instances switch collision off in APSSceneActor.
@@ -25,6 +27,7 @@
 #include "PSMakeAssetsCommandlet.h"
 
 #include "Adapter/PSConvert.h"
+#include "Adapter/PSPatches.h"
 #include "Adapter/PSSceneActor.h"
 #include "View/PSViewController.h"
 #include "View/PSGameMode.h"
@@ -297,6 +300,32 @@ namespace
 				const int32 A = Rg(I, J), Bv = Rg(I, J + 1), C = Rg(I + 1, J + 1), D = Rg(I + 1, J);
 				B.AddQuad(A, Bv, C, D, Uv(I, J), Uv(I, J + 1), Uv(I + 1, J + 1), Uv(I + 1, J), Out(A, Bv, C));
 			}
+	}
+
+	// A PSPatches low-poly mesh (cm, Z up) with FLAT normals: three new vertices per triangle, the winding fixed outward by the triangle centre (the shapes are
+	// star-shaped around the origin; a tuft blade by its own axis). Nothing to tune (the shapes are in PSPatches.cpp).
+	void BuildLowPoly(FPSMeshBuilder& B, const PSPatches::FLowPolyMesh& M, bool bBlades)
+	{
+		for (int32 I = 0; I < M.T.Num(); I++)
+		{
+			const FIntVector& T = M.T[I];
+			const FVector P0 = M.V[T.X], P1 = M.V[T.Y], P2 = M.V[T.Z];
+			const FVector C = (P0 + P1 + P2) / 3.0;
+			FVector Hint = C;
+			if (bBlades)
+			{
+				// a blade: outward = away from the blade axis (base centre -> tip) at the height of the triangle centre; the blade is triangle group I / 3
+				const int32 First = (I / 3) * 3;
+				const FIntVector& T0 = M.T[First];
+				const FVector Tip = M.V[T0.Z];
+				const FVector BaseC = (M.V[T0.X] + M.V[T0.Y] + M.V[M.T[First + 1].Y]) / 3.0;
+				const FVector Axis = (Tip - BaseC).GetSafeNormal();
+				const FVector Rel = C - BaseC;
+				Hint = Rel - Axis * FVector::DotProduct(Rel, Axis);
+			}
+			const int32 A = B.AddVertex(P0), Bv = B.AddVertex(P1), Cv = B.AddVertex(P2);
+			B.AddTri(A, Bv, Cv, FVector2f(0, 0), FVector2f(1, 0), FVector2f(0, 1), Hint, EOrient::Fix);
+		}
 	}
 
 	// Cylinder with the AXIS ALONG Y (length 100, diameter 100): side (smooth) + 2 flat caps. Tunable: kCylinderSegments (multiple of 4).
@@ -1108,7 +1137,7 @@ namespace
 			Save(SM);
 		}
 
-		// Builds and saves the 7 meshes. Every mesh gets MI_PS_Plastic in its slot (the beam gets M_PS_Beam); collision: Cube box, Sphere sphere,
+		// Builds and saves the 10 meshes (7 + the PSPatches rocks / tuft). Every mesh gets MI_PS_Plastic in its slot (the beam gets M_PS_Beam); collision: Cube box, Sphere sphere,
 		// the rest none (see the file header). The transom / arch constants come from PSWell::Gate, the ring from PSWell::GroundRing.
 		void MakeMeshes()
 		{
@@ -1130,6 +1159,22 @@ namespace
 			}
 			{ FPSMeshBuilder B; BuildBeamCone(B); MakeMesh(TEXT("SM_PS_BeamCone"), B, ECollision::None, BeamMaterial); }
 			{ FPSMeshBuilder B; BuildGroundRing(B); MakeMesh(TEXT("SM_PS_GroundRing"), B, ECollision::Complex, Mat); }
+			// T14: rocks and the grass tuft of PSPatches (decor: the actor gives them no collision, so none is built)
+			for (int32 V = 0; V < 2; V++)
+			{
+				PSPatches::FLowPolyMesh M;
+				PSPatches::MakeRockMesh(V, M);
+				FPSMeshBuilder B;
+				BuildLowPoly(B, M, false);
+				MakeMesh(PSPatches::kRockMeshes[V], B, ECollision::None, Mat);
+			}
+			{
+				PSPatches::FLowPolyMesh M;
+				PSPatches::MakeTuftMesh(M);
+				FPSMeshBuilder B;
+				BuildLowPoly(B, M, true);
+				MakeMesh(PSPatches::kTuftMesh, B, ECollision::None, Mat);
+			}
 		}
 	};
 }
@@ -1146,7 +1191,8 @@ static FString ComputeAssetSignature()
 		TEXT("ParametricScenesEditor/Private/Commandlets/PSWeatherAssets.cpp"), TEXT("ParametricScenesEditor/Private/Commandlets/PSWeatherAssets.h"),
 		TEXT("ParametricScenesRuntime/Public/Adapter/PSConvert.h"), TEXT("ParametricScenesRuntime/Private/Adapter/PSConvert.cpp"),
 		TEXT("ParametricScenesRuntime/Public/Scenes/PSWellSanctuary.h"), TEXT("ParametricScenesRuntime/Private/Scenes/PSWellSanctuary.cpp"),
-		TEXT("ParametricScenesRuntime/Public/Weather/PSStorm.h"), TEXT("ParametricScenesRuntime/Private/Weather/PSStorm.cpp") };
+		TEXT("ParametricScenesRuntime/Public/Weather/PSStorm.h"), TEXT("ParametricScenesRuntime/Private/Weather/PSStorm.cpp"),
+		TEXT("ParametricScenesRuntime/Public/Adapter/PSPatches.h"), TEXT("ParametricScenesRuntime/Private/Adapter/PSPatches.cpp") };
 	FMD5 Md5;
 	for (const TCHAR* F : Files)
 	{
@@ -1187,7 +1233,8 @@ int32 UPSMakeAssetsCommandlet::Main(const FString& Params)
 	FString Old;
 	FFileHelper::LoadFileToString(Old, *Stamp);
 	bool bAllThere = true;
-	for (const TCHAR* N : { TEXT("SM_PS_Cube"), TEXT("SM_PS_Sphere"), TEXT("SM_PS_Cylinder"), TEXT("SM_PS_ArchBlock"), TEXT("SM_PS_Transom"), TEXT("SM_PS_BeamCone"), TEXT("SM_PS_GroundRing") })
+	for (const TCHAR* N : { TEXT("SM_PS_Cube"), TEXT("SM_PS_Sphere"), TEXT("SM_PS_Cylinder"), TEXT("SM_PS_ArchBlock"), TEXT("SM_PS_Transom"), TEXT("SM_PS_BeamCone"), TEXT("SM_PS_GroundRing"),
+		PSPatches::kRockMeshes[0], PSPatches::kRockMeshes[1], PSPatches::kTuftMesh })
 		bAllThere &= IFileManager::Get().FileExists(*FPackageName::LongPackageNameToFilename(FString(TEXT("/ParametricScenes/Meshes/")) + N, FPackageName::GetAssetPackageExtension()));
 	for (const FString& P : PSWeatherAssets::AssetPackages()) // T13 weather assets
 		bAllThere &= IFileManager::Get().FileExists(*FPackageName::LongPackageNameToFilename(P, FPackageName::GetAssetPackageExtension()));

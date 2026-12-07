@@ -7,6 +7,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSFixups.h"
+#include "Adapter/PSSceneActorChecks.h"
 #include "Adapter/PSSceneActor.h"
 #include "Scenes/PSWellSanctuary.h"
 #include "UI/PSPanelWidget.h"
@@ -21,7 +22,9 @@
 namespace
 {
 	// Parts of the default scene (H 44, D 120, W 22) and of the large one (H 64, D 180, W 36); the same numbers as ParametricScenes.Actor. Change only with the scene.
-	constexpr int32 kDefaultParts = 2720 + PSFixups::kTotalCount, kLargeParts = 3778 + PSFixups::kTotalCount; // generator parts + the PSFixups support parts (bAddFixups default true)
+	// generator parts with the default flags: PSPatches rocks / tufts instead of the floor patches, PSFixups support parts (PSTest::DrawnParts)
+	int32 DefaultParts() { return PSTest::DrawnParts(44, 120, 22); }
+	int32 LargeParts() { return PSTest::DrawnParts(64, 180, 36); }
 
 	// Spawns a scene actor without running OnConstruction first (deferred), then finishes it; bAutoRebuild decides whether it draws at once.
 	APSSceneActor* SpawnScene(UWorld* World, bool bAutoRebuild)
@@ -54,7 +57,7 @@ bool FPSBakedGuardTest::RunTest(const FString& Parameters)
 		Ctrl->Scene = Scene;
 		Panel->BuildUI();
 		Panel->SetLinks(Scene, Ctrl);
-		TestEqual(TEXT("drawn at spawn"), Scene->LastPartCount, kDefaultParts);
+		TestEqual(TEXT("drawn at spawn"), Scene->LastPartCount, DefaultParts());
 
 		// ---- 1. the scene is baked: Rebuild is refused
 		Scene->bBaked = true;
@@ -62,7 +65,7 @@ bool FPSBakedGuardTest::RunTest(const FString& Parameters)
 		Scene->H = 64.0; Scene->D = 180.0; Scene->W = 36.0; // what a rebuild would draw
 		Scene->Rebuild();
 		TestEqual(TEXT("baked: Rebuild() keeps the drawing"), Scene->GetInstanceCount(), Instances);
-		TestEqual(TEXT("baked: Rebuild() keeps the part count"), Scene->LastPartCount, kDefaultParts);
+		TestEqual(TEXT("baked: Rebuild() keeps the part count"), Scene->LastPartCount, DefaultParts());
 		FPSParams P;
 		P.Add(TEXT("H"), 60.0); P.Add(TEXT("D"), 100.0); P.Add(TEXT("W"), 20.0);
 		Scene->Rebuild(P);
@@ -109,10 +112,10 @@ bool FPSBakedGuardTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("unbaked: statistics have no BAKED"), Panel->GetStatsText().Contains(TEXT("BAKED")));
 		Scene->H = 64.0; Scene->D = 180.0; Scene->W = 36.0;
 		Scene->Rebuild();
-		TestEqual(TEXT("unbaked: Rebuild draws again (D180)"), Scene->LastPartCount, kLargeParts);
+		TestEqual(TEXT("unbaked: Rebuild draws again (D180)"), Scene->LastPartCount, LargeParts());
 		Ctrl->ResetParams();
 		TestEqual(TEXT("unbaked: key R resets D"), Scene->D, 120.0);
-		TestEqual(TEXT("unbaked: key R redraws"), Scene->LastPartCount, kDefaultParts);
+		TestEqual(TEXT("unbaked: key R redraws"), Scene->LastPartCount, DefaultParts());
 		Ctrl->StartPreview();
 		TestTrue(TEXT("unbaked: V starts the preview"), Ctrl->bPreviewing);
 		Ctrl->StopPreview();
@@ -127,7 +130,7 @@ bool FPSBakedGuardTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("net: nothing drawn at spawn"), Net->GetInstanceCount(), 0);
 			Net->bAutoRebuild = true;
 			Net->DispatchBeginPlay();
-			TestEqual(TEXT("net: BeginPlay builds the scene"), Net->GetInstanceCount(), kDefaultParts);
+			TestEqual(TEXT("net: BeginPlay builds the scene"), Net->GetInstanceCount(), DefaultParts());
 			Net->Destroy();
 		}
 		APSSceneActor* Off = SpawnScene(World, false);

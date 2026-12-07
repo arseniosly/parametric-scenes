@@ -11,6 +11,7 @@
 
 #include "CoreMinimal.h"
 #include "Core/PSScene.h"
+#include "Adapter/PSPatches.h"
 
 namespace PSFixups
 {
@@ -109,6 +110,11 @@ namespace PSFixups
 	 */
 	PARAMETRICSCENESRUNTIME_API int32 Apply(FPSSceneOutput& Out, FReport* Report = nullptr);
 
-	/** Def.Build(Params) followed by Apply when bAddFixups is set. Params must be constrained already. Used by APSSceneActor::Rebuild, Bake and the tests (one place for the rule). */
-	PARAMETRICSCENESRUNTIME_API FPSSceneOutput BuildScene(const FPSSceneDef& Def, const FPSParams& Params, bool bAddFixups, FReport* Report = nullptr);
+	/**
+	 * Def.Build(Params), then (bReplacePatches) PSPatches::Apply (forest-floor patches -> rocks / tufts), then (bAddFixups) Apply. Params must be constrained already.
+	 * Used by APSSceneActor::Rebuild, Bake and the tests (one place for the rule). bReplacePatches defaults to false here so the old callers keep the generator patches;
+	 * everything that mirrors the actor passes APSSceneActor::bReplacePatches.
+	 */
+	PARAMETRICSCENESRUNTIME_API FPSSceneOutput BuildScene(const FPSSceneDef& Def, const FPSParams& Params, bool bAddFixups, FReport* Report = nullptr,
+		bool bReplacePatches = false, PSPatches::FReport* PatchReport = nullptr);
 }

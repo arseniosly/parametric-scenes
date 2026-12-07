@@ -295,6 +295,7 @@ bool FPSFixupsTest::RunTest(const FString& Parameters)
 	Actor->bAutoRebuild = false;
 	Actor->FinishSpawning(FTransform::Identity);
 	TestTrue(TEXT("bAddFixups is on by default"), Actor->bAddFixups);
+	Actor->bReplacePatches = false; // this test counts the generator + fixups only (the patches have their own test, ParametricScenes.Patches)
 
 	const FPSSceneDef& Def = PSWell::GetSceneDef();
 	for (const FCase& C : { FCase{ 44.0, 120.0, 22.0 }, FCase{ 64.0, 180.0, 36.0 } })

@@ -12,12 +12,12 @@ Parity with the Roblox adapter is checked against `test/expected.json` (see `doc
 | `Plugins/ParametricScenes/ParametricScenes.uplugin` | Plugin descriptor: modules `ParametricScenesRuntime` and `ParametricScenesEditor`, depends on EnhancedInput and Niagara |
 | `Source/ParametricScenesRuntime/Public\|Private/Core/` | `PSCFrame`, `PSRng`, `PSEmitter`, `PSScene` — port of `packages/core` |
 | `Source/ParametricScenesRuntime/Public\|Private/Scenes/` | `PSWellSanctuary` — port of `packages/scene-well` (build, views, preview, constrain) |
-| `Source/ParametricScenesRuntime/Public\|Private/Adapter/` | `PSConvert` (Roblox → UE), `APSSceneActor` (ISM buckets, lights, beam, ground ring), `PSSceneActorChecks.h` (actor checks shared by the Runtime and Editor tests) |
+| `Source/ParametricScenesRuntime/Public\|Private/Adapter/` | `PSConvert` (Roblox → UE), `APSSceneActor` (ISM buckets, lights, beam, ground ring), `PSFixups` (support parts), `PSPatches` (rocks / tufts instead of the floor patches), `PSSceneActorChecks.h` (actor checks shared by the Runtime and Editor tests) |
 | `Source/ParametricScenesRuntime/Public\|Private/View/` | `APSViewController` (views, fly, spin, free camera, preview, keys), `FPSPreviewPlayer`, `APSGameMode` |
 | `Source/ParametricScenesRuntime/Public\|Private/UI/` | `UPSPanelWidget` (title, stats, sliders, − / +, Storm / Lightning row), `FPSRebuildThrottle` |
 | `Source/ParametricScenesRuntime/Public\|Private/Weather/` | `APSStormActor` — thunderstorm: clouds, rain, splashes, lightning, wet surfaces (T13) |
 | `Source/ParametricScenesRuntime/Public/Tests/` | `PSTestUtil.h` — finds and parses `expected.json` (used by the tests of both modules) |
-| `Source/ParametricScenesRuntime/Private/Tests/` | Runtime tests: `Parity.*`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `Storm*` |
+| `Source/ParametricScenesRuntime/Private/Tests/` | Runtime tests: `Parity.*`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `Patches`, `Storm*` |
 | `Source/ParametricScenesEditor/Private/Commandlets/` | `PSMakeAssets` — meshes, materials, `WBP_PS_Panel`, the level; `PSWeatherAssets` — the storm assets (MPC, cloud / rain / splash / bolt materials, Niagara systems) |
 | `Source/ParametricScenesEditor/Private/Bake/` | Bake / Unbake: current scene → StaticMeshActors |
 | `Source/ParametricScenesEditor/Private/Tests/` | Editor tests: `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
@@ -126,6 +126,8 @@ and changing them breaks parity.
 | `APSSceneActor` | `bShowLights`, `bShowBeam`, `bShowGround` (PS\|Show) | true | Show / hide groups of extra actors |
 | `APSSceneActor` | `bAddFixups` (PS\|Show) | true | Adds the support parts of `PSFixups` (8 at the defaults); false = exactly the Roblox scene |
 | `PSFixups` | constants in `PSFixups.cpp` (`kBarThick`, `kCleatLength`, `kTieWidth`, `kTieMaxLen`, ...), `kSeatTol` | see file | Sizes of the support parts and detector limits |
+| `APSSceneActor` | `bReplacePatches` (PS\|Show) | true | Replaces the generator forest-floor patches (flattened ellipsoids) by rocks and grass tufts of `PSPatches`; false = the original ellipsoids |
+| `PSPatches` | `kRockDepthMin/Max`, `kRockHeightMin/Max` and the template / asset names in `PSPatches.h`; constants at the top of `PSPatches.cpp` (`kRocksMin/Max`, `kRockMainMin/Max`, `kRockSink`, `kRockStyles`, `kTuftsMin/Max`, `kTuftAreaPer`, `kInsideEllipse`, ...), mesh tables `kRockRings` / `kTuftBladesTable` | see file | Count, size, sinking and colour of the rocks / tufts; placement limits; shape of `SM_PS_Rock` / `SM_PS_Rock2` / `SM_PS_Tuft` (rerun `make_assets.ps1`) |
 | `APSSceneActor` | `GroundColor`, `ShadowMinSize` (PS\|Show) | 106,127,63 / 2.5 | Ground colour; shadow threshold (studs) |
 | `APSSceneActor` | `bAutoRebuild` (PS\| `PSConvert` | `kGroundSinkCm` | 11.2 | How far the grass ring is sunk below ground.Y (anti z-fighting, at least 4.2) |
 | `PSLayers` | `kMinGapCm`, `kLayerStepCm` | 1.0 / 4.2 | Visible top faces closer than 1 cm are separated to 4.2 cm (higher part grows up) |
@@ -141,11 +143,11 @@ and changing them breaks parity.
 
 ## Tests
 
-24 automation tests (`ParametricScenes.*`):
+25 automation tests (`ParametricScenes.*`):
 
 | Module | Tests |
 | --- | --- |
-| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail`, `Ends`, `Touch`, `Fixups`, `StormEasing`, `StormWorld`, `StormPreview` |
+| Runtime | `Parity.Checksum`, `Parity.Groups`, `Parity.Views`, `Parity.Rng`, `Parity.CFrame`, `Parity.Convert`, `Actor`, `View`, `Preview`, `Panel`, `BakedGuard`, `ZFight`, `Incremental`, `BeamTail`, `Ends`, `Touch`, `Fixups`, `Patches`, `StormEasing`, `StormWorld`, `StormPreview` |
 | Editor | `Assets`, `Bake`, `BakeLevel`, `ActorLevel` |
 
 Run with the editor open: Window → Developer Tools → Session Frontend → Automation, filter `ParametricScenes`, Run.
@@ -188,6 +190,7 @@ Rebuilds (every 0.12 s while previewing) update the existing ISM buckets in plac
 Measured with `ps.Preview perf 20` (`-game`, 1280x720, 2720 instances): frame avg 9.4 -> 6.0 ms, max 55 -> 26 ms, frames over 33 ms 48 -> 0, rebuild avg 23.6 -> 11.6 ms; flight without rebuilds: 4.9 ms.
 The camera controller ticks before the player controller (tick prerequisite), so the camera never lags a frame behind.
 - **Support parts (not in Roblox).** The generator leaves free ends hanging: the two Hoist rods and the two inclined Walkway planks (see `docs/ue-port/parity.md`). `PSFixups` (`Adapter/PSFixups.h`) finds such beams by features (group, shape, wood material, size, tilt 20-76 degrees; an end farther than 0.01 stud from every other part), never by index, and appends short wooden parts of the same group: a bar to the post and a clamp plate on the beam for each rod, a tie beam to the wall and a foot plate for each plank (8 parts at the defaults). They are added after `Build`, before conversion, so ISM and Bake show the same parts, and the stats line / `LastPartCount` includes them (`LastFixupCount` is separate). `bAddFixups = false` gives exactly the Roblox scene. `Parity.*` only sees the generator. Test: `ParametricScenes.Fixups` (30 parameter sets: every end touches its support within 0.01 stud, no new coplanar faces, nothing in the court centre or the gate lanes); details: `docs/ue-port/spec.md` section 12.
+- **Rocks and grass tufts instead of the floor patches (not in Roblox).** The generator scatters up to 220 flattened ellipsoids (`Patch`) on the forest floor; in UE they read as eggs and got mirror puddles in the storm. `PSPatches` (`Adapter/PSPatches.h`) removes them after `Build` (before `PSFixups`, conversion and layers, so ISM and Bake match) and puts in their place: for an earth patch 2-4 faceted rocks (`SM_PS_Rock` / `SM_PS_Rock2`, stone palette colours, `MI_PS_Stone`, a third sunk into the floor, every face steeper than the puddle threshold), for a grass patch 3-6 matte tufts (`SM_PS_Tuft`, the patch colour, `MI_PS_Leafy`). Placement is deterministic per patch (seeded by its size; every part draws its size, colour and all 8 candidate positions up front, so H / D / W only decide which candidate is taken: a part may move to another candidate, appear or disappear, the others stay), inside the patch ellipse, with floor under every bottom vertex of the mesh, and a part is dropped if its box would cut any other part. Defaults: 175 patches -> 177 rocks + 388 tufts, 3118 instances; the panel counter / `LastPartCount` include them (`LastPatchesRemoved`, `LastPatchPartCount` are separate). `bReplacePatches = false` gives the original ellipsoids; `Parity.*` only sees the generator. Test: `ParametricScenes.Patches`; details: `docs/ue-port/spec.md` section 14.
 
 ## Packaging (Win64 Development, verified)
 
@@ -227,6 +230,6 @@ Check without screenshots:
 ParametricScene.exe -log -windowed -ResX=1280 -ResY=720 -abslog=game.log -ExecCmds="ps.Preview status,ps.Preview sim,ps.Preview status"
 ```
 
-Expected in the log: `PSScene: parts=2728 (fixups 8) buckets=36 instances=2728 ... finiteBounds=1`, `PSPlayerController: panel shown, class=WBP_PS_Panel_C, inViewport=1`, `ps.Preview sim: 128.00 s ... loops closed=1`, and no `Failed to load` / `LoadErrors` lines. Close the game through its window (not by killing it).
+Expected in the log: `PSScene: parts=3118 (fixups 8, patches 175 -> 565) buckets=37 instances=3118 ... finiteBounds=1`, `PSPlayerController: panel shown, class=WBP_PS_Panel_C, inViewport=1`, `ps.Preview sim: 128.00 s ... loops closed=1`, and no `Failed to load` / `LoadErrors` lines. Close the game through its window (not by killing it).
 
 Storm check: `-ExecCmds="ps.Storm on,ps.Strike,ps.Storm status,ps.Preview perf 15 quit"`. Expected: `PSStorm: assets collection=MPC_PS_Weather rain=NS_PS_Rain splash=NS_PS_Splash clouds=M_PS_StormClouds bolt=M_PS_Bolt mesh=SM_PS_Cylinder`, `PSStorm: storm ON`, `PSStorm: strike 1, ...`, `PSStorm: Rain active (NS_PS_Rain)` / `Splash active (NS_PS_Splash)` once the storm passes 0.01, further strikes every 6–12 s, and no `Failed to load` lines.

@@ -170,7 +170,7 @@ namespace PSBake
 		FPSParams P = PSDefaults(Def);
 		P.Add(TEXT("H"), Scene->H); P.Add(TEXT("D"), Scene->D); P.Add(TEXT("W"), Scene->W);
 		if (Def.Constrain) Def.Constrain(P);
-		const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, Scene->bAddFixups); // generator + the support parts (bAddFixups), the same function as Rebuild
+		const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, Scene->bAddFixups, nullptr, Scene->bReplacePatches); // generator + rocks / tufts (bReplacePatches) + the support parts (bAddFixups), the same function as Rebuild
 
 		// Assets (meshes / materials by name) loaded once; a missing one is an error BEFORE anything is touched. M_PS_Beam only if a beam is drawn.
 		TMap<FString, UObject*> Assets;

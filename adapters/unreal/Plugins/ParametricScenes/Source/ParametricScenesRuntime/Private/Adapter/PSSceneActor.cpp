@@ -4,6 +4,7 @@
 #include "Adapter/PSSceneActor.h"
 
 #include "Adapter/PSFixups.h"
+#include "Adapter/PSPatches.h"
 #include "Adapter/PSLayers.h"
 
 #include "Components/InstancedStaticMeshComponent.h"
@@ -314,7 +315,7 @@ int32 APSSceneActor::GetInstanceCount() const
 // Text key of everything that influences the picture; OnConstruction skips a rebuild when it did not change. Nothing to tune.
 FString APSSceneActor::MakeKey() const
 {
-	return FString::Printf(TEXT("%.6f|%.6f|%.6f|%.3f|%.3f|%d%d%d%d|%08x|%.3f"), H, D, W, KSpot, KPoint, bShowLights, bShowBeam, bShowGround, bAddFixups, GroundColor.ToPackedARGB(), ShadowMinSize);
+	return FString::Printf(TEXT("%.6f|%.6f|%.6f|%.3f|%.3f|%d%d%d%d%d|%08x|%.3f"), H, D, W, KSpot, KPoint, bShowLights, bShowBeam, bShowGround, bAddFixups, bReplacePatches, GroundColor.ToPackedARGB(), ShadowMinSize);
 }
 
 // Rebuild in OnConstruction: runs at spawn, level load and after a property change in the details panel (and on a move, where the
@@ -366,8 +367,8 @@ void APSSceneActor::LogRuntimeSummary() const
 		const FBoxSphereBounds B = P.Value->Bounds;
 		if (B.Origin.ContainsNaN() || !FMath::IsFinite(B.SphereRadius)) bFinite = false;
 	}
-	UE_LOG(LogPSScene, Display, TEXT("PSScene: parts=%d (fixups %d) buckets=%d instances=%d lights=%d beams=%d ground=%d finiteBounds=%d H=%g D=%g W=%g"),
-		LastPartCount, LastFixupCount, Buckets.Num(), Instances, LastLightCount, LastBeamCount, LastGroundCount, bFinite ? 1 : 0, H, D, W);
+	UE_LOG(LogPSScene, Display, TEXT("PSScene: parts=%d (fixups %d, patches %d -> %d) buckets=%d instances=%d lights=%d beams=%d ground=%d finiteBounds=%d H=%g D=%g W=%g"),
+		LastPartCount, LastFixupCount, LastPatchesRemoved, LastPatchPartCount, Buckets.Num(), Instances, LastLightCount, LastBeamCount, LastGroundCount, bFinite ? 1 : 0, H, D, W);
 }
 
 // Rebuild from the properties H, D, W: Constrain, write the constrained W back, then the full Rebuild(Params). Refused (warning) while bBaked. Nothing to tune.
@@ -407,7 +408,9 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	for (const TPair<FString, double>& KV : Params) P.Add(KV.Key, KV.Value);
 	if (Def.Constrain) Def.Constrain(P);
 	PSFixups::FReport FixReport;
-	const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, bAddFixups, &FixReport); // generator + (bAddFixups) the support parts; Bake calls the same function
+	PSPatches::FReport PatchReport;
+	// generator + (bReplacePatches) rocks / tufts instead of the floor patches + (bAddFixups) the support parts; Bake calls the same function
+	const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, bAddFixups, &FixReport, bReplacePatches, &PatchReport);
 	const double T1 = FPlatformTime::Seconds();
 
 	// ---- 1b. final transforms: PSConvert + the anti z-fighting lift of PSLayers (the same function Bake uses, so Bake == ISM)
@@ -542,6 +545,8 @@ void APSSceneActor::Rebuild(const FPSParams& Params)
 	LastKey = MakeKey();
 	LastPartCount = Parts;
 	LastFixupCount = FixReport.Added;
+	LastPatchesRemoved = PatchReport.Removed;
+	LastPatchPartCount = PatchReport.Added;
 	LastBucketCount = Buckets.Num();
 	LastBucketsCreated = Created;
 	LastBucketsReused = Reused;
@@ -674,10 +679,11 @@ void APSSceneActor::SyncGround(const FPSSceneOutput& Out)
 	GroundComp->SetRelativeLocation(PSConvert::ToUEGroundRing(G.Y));
 }
 
-// Names of all assets of the adapter: 7 meshes + 9 materials (MI_PS_<Material>). Change together with PSMakeAssets.
+// Names of all assets of the adapter: 10 meshes (with the PSPatches rocks / tuft) + 9 materials (MI_PS_<Material>). Change together with PSMakeAssets.
 TArray<FString> APSSceneActor::AllAssetNames()
 {
-	TArray<FString> Names = { TEXT("SM_PS_Cube"), TEXT("SM_PS_Sphere"), TEXT("SM_PS_Cylinder"), TEXT("SM_PS_ArchBlock"), TEXT("SM_PS_Transom"), TEXT("SM_PS_BeamCone"), TEXT("SM_PS_GroundRing") };
+	TArray<FString> Names = { TEXT("SM_PS_Cube"), TEXT("SM_PS_Sphere"), TEXT("SM_PS_Cylinder"), TEXT("SM_PS_ArchBlock"), TEXT("SM_PS_Transom"), TEXT("SM_PS_BeamCone"), TEXT("SM_PS_GroundRing"),
+		PSPatches::kRockMeshes[0], PSPatches::kRockMeshes[1], PSPatches::kTuftMesh };
 	for (const TCHAR* M : { TEXT("Stone"), TEXT("Wood"), TEXT("Grass"), TEXT("Leafy"), TEXT("Ground"), TEXT("Metal"), TEXT("Fabric"), TEXT("Plastic"), TEXT("Neon") })
 		Names.Add(FString(TEXT("MI_PS_")) + M);
 	return Names;

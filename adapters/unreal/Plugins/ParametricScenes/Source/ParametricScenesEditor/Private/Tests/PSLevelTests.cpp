@@ -40,8 +40,8 @@ namespace
 	// Level under test and the tag of the scene actor. Tunable together with PSMakeAssets.
 	const TCHAR* const kLevelPackage = TEXT("/ParametricScenes/Maps/L_WellSanctuary");
 	const TCHAR* const kActorTag = TEXT("PS_WellSanctuary");
-	// ISM buckets of the default scene (2720 parts + 8 PSFixups parts: one more bucket than the generator alone, 35); changes only with the scene.
-	constexpr int32 kDefaultBuckets = 36;
+	// ISM buckets of the default scene (generator 35 + PSFixups 1 + PSPatches: rock / rock-2 / tuft buckets in, the patch ball buckets out = 37); changes only with the scene.
+	constexpr int32 kDefaultBuckets = 37;
 
 	// The scene actor of the world (null if none).
 	APSSceneActor* FindSceneActor(UWorld* World)
@@ -118,7 +118,7 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 	// 1. As loaded.
 	TestEqual(TEXT("[level] H"), A->H, 44.0); TestEqual(TEXT("[level] D"), A->D, 120.0); TestEqual(TEXT("[level] W"), A->W, 22.0);
 	TestEqual(TEXT("[level] actor location"), A->GetActorLocation(), FVector::ZeroVector);
-	PSTest::CheckActor(*this, TEXT("[level]"), A, PSTest::MakeParams(A->H, A->D, A->W), 2720 + PSFixups::kTotalCount);
+	PSTest::CheckActor(*this, TEXT("[level]"), A, PSTest::MakeParams(A->H, A->D, A->W), PSTest::DrawnParts(44, 120, 22));
 	PSTest::CheckTraces(*this, TEXT("[level]"), A, PSTest::MakeParams(A->H, A->D, A->W));
 	const int32 DefaultIsm = CheckIsmCount(*this, TEXT("[level]"), A, kDefaultBuckets);
 
@@ -133,7 +133,7 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 		CheckIsmCount(*this, TEXT("[rerun]"), A, -1);
 	}
 	TestTrue(*FString::Printf(TEXT("ISM component count never exceeded the default + 2 (max %d, default %d)"), MaxIsm, DefaultIsm), MaxIsm <= DefaultIsm + 2);
-	TestEqual(TEXT("[after edits] instances"), A->GetInstanceCount(), 2720 + PSFixups::kTotalCount);
+	TestEqual(TEXT("[after edits] instances"), A->GetInstanceCount(), PSTest::DrawnParts(44, 120, 22));
 	CheckIsmCount(*this, TEXT("[after edits]"), A, kDefaultBuckets);
 
 	// 2b. In-place update with real physics (the loaded level has a physics scene): after Rebuild(P) with other parameters the existing ISM components (same objects) must be hit by line
@@ -158,7 +158,7 @@ bool FPSActorLevelTest::RunTest(const FString& Parameters)
 	if (!World) { AddError(TEXT("cannot re-open the level")); return false; }
 	A = FindSceneActor(World);
 	if (!A) { AddError(TEXT("no scene actor after re-opening the level")); return false; }
-	PSTest::CheckActor(*this, TEXT("[reopened]"), A, PSTest::MakeParams(A->H, A->D, A->W), 2720 + PSFixups::kTotalCount);
+	PSTest::CheckActor(*this, TEXT("[reopened]"), A, PSTest::MakeParams(A->H, A->D, A->W), PSTest::DrawnParts(44, 120, 22));
 	CheckIsmCount(*this, TEXT("[reopened]"), A, kDefaultBuckets);
 
 	// 4. T8: the view controller, the camera, the input mapping context and the game mode of the level.

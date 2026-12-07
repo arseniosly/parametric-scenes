@@ -240,7 +240,7 @@ bool FPSZFightTest::RunTest(const FString& Parameters)
 		FPSParams P = PSDefaults(Def);
 		P.Add(TEXT("D"), D);
 		if (Def.Constrain) Def.Constrain(P);
-		const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, Actor->bAddFixups); // generator + the support parts, as the actor draws
+		const FPSSceneOutput Out = PSFixups::BuildScene(Def, P, Actor->bAddFixups, nullptr, Actor->bReplacePatches); // generator + rocks / tufts + the support parts, as the actor draws
 		Actor->Rebuild(P);
 		if (!TestEqual(*(Tag + TEXT(" instances = parts")), Actor->GetInstanceCount(), Out.Prims.Num()) || !Out.Ground.IsSet() || !Actor->GetGround()) continue;
 

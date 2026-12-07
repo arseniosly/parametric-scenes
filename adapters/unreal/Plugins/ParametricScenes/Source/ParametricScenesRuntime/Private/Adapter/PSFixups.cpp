@@ -396,11 +396,14 @@ namespace PSFixups
 		return R.Added;
 	}
 
-	// Def.Build + Apply (when bAddFixups). The ONE place that decides what the adapter draws. Nothing to tune.
-	FPSSceneOutput BuildScene(const FPSSceneDef& Def, const FPSParams& Params, bool bAddFixups, FReport* Report)
+	// Def.Build + PSPatches::Apply (when bReplacePatches) + Apply (when bAddFixups). The ONE place that decides what the adapter draws. The patches go first: they remove
+	// parts, and the fixup report holds indices into the final Prims. Nothing to tune.
+	FPSSceneOutput BuildScene(const FPSSceneDef& Def, const FPSParams& Params, bool bAddFixups, FReport* Report, bool bReplacePatches, PSPatches::FReport* PatchReport)
 	{
 		FPSSceneOutput Out = Def.Build(Params);
 		if (Report) *Report = FReport();
+		if (PatchReport) *PatchReport = PSPatches::FReport();
+		if (bReplacePatches) PSPatches::Apply(Out, PatchReport);
 		if (bAddFixups) Apply(Out, Report);
 		return Out;
 	}

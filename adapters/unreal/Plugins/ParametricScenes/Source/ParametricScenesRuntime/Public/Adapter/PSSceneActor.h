@@ -121,19 +121,32 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
 	bool bAddFixups = true;
 
+	/**
+	 * Replace the forest-floor patches of the generator (flattened ellipsoids "Patch") by rocks (earth patches) and grass tufts (grass patches), Adapter/PSPatches.h.
+	 * The Roblox scene keeps the ellipsoids. false = the generator patches as they are. Part of the rebuild key.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
+	bool bReplacePatches = true;
+
 	/** Rebuild in OnConstruction / BeginPlay (spawn, load, property change, move). Switch off to rebuild only by hand (Rebuild button). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Show")
 	bool bAutoRebuild = true;
 
 	// ---- statistics of the last Rebuild (read only; used by the tests and by the panel text "N parts - X ms")
 
-	/** Number of primitives drawn (instances in all buckets). Counts the PSFixups parts too: the generator's part count is LastPartCount - LastFixupCount (the number the panel shows is LastPartCount). */
+	/** Number of primitives drawn (instances in all buckets). Counts the PSFixups and PSPatches parts too: the generator's part count is LastPartCount - LastFixupCount - LastPatchPartCount + LastPatchesRemoved (the number the panel shows is LastPartCount). */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastPartCount = 0;
 
 	/** Support parts (PSFixups) among LastPartCount in the last Rebuild; 0 when bAddFixups is off. */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
 	int32 LastFixupCount = 0;
+
+	/** PSPatches in the last Rebuild: generator patches removed and rocks / tufts added (0 / 0 when bReplacePatches is off). LastPartCount counts the added parts, not the removed ones. */
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastPatchesRemoved = 0;
+	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")
+	int32 LastPatchPartCount = 0;
 
 	/** Number of ISM buckets alive after the last Rebuild. */
 	UPROPERTY(VisibleAnywhere, Transient, Category = "PS|Stats")

@@ -1,5 +1,5 @@
 // Test ParametricScenes.Preview: the auto preview of task T10 (no PIE, no real waiting: the time is passed to Advance / Update).
-// 1) the executed steps of 2 loops + 2 steps of the third (view and wait at 2 x LoopLength) = the "preview" array of expected.json (times from the sum of the waits; storm / strike steps are skipped: no time, no effect);
+// 1) the executed steps of 2 loops + 2 steps of the third (view and wait at 2 x LoopLength) = the "preview" array of expected.json (times from the sum of the waits; since T13 the storm toggle / strike steps run too: no script time, an action for the controller);
 //    view steps give fly (view, dur) and spin (st.spin ?? 0) like the sample; 2) tween values at control times = from + (to - from) * ease(t) with the cubic in-out of
 //    main.client.ts (formula written out in the test), the same key replaces a running tween, the result does not depend on dt; 3) the loop closes: after
 //    LoopLength the script starts again at step 0 and the parameters are back at the defaults; 4) exit: parameters rounded, constrain applied (D 90.4 / W 36.2 -> 90 / 33),
@@ -31,9 +31,9 @@ namespace
 	double SampleEase(double T) { return T < 0.5 ? 4.0 * T * T * T : 1.0 - FMath::Pow(-2.0 * T + 2.0, 3.0) / 2.0; }
 
 	// A step of expected.json: kind name, time (sum of the previous waits) and fields.
-	struct FExpectedStep { int32 Index = 0; FString Do; double Time = 0.0; FString View; double Dur = 0.0; double Spin = 0.0; };
+	struct FExpectedStep { int32 Index = 0; FString Do; double Time = 0.0; FString View; double Dur = 0.0; double Spin = 0.0; FString Key; bool bOn = false; };
 
-	// The "preview" array of expected.json -> steps of `Loops` loops, without storm / strike, with the script time of each; only steps with Time <= MaxTime.
+	// The "preview" array of expected.json -> steps of `Loops` loops (all kinds, the storm toggle / strike included since T13), with the script time of each; only steps with Time <= MaxTime.
 	// LoopLen receives the sum of the waits. Manually changeable: nothing.
 	bool ExpectedSequence(const TSharedPtr<FJsonObject>& Root, int32 Loops, double MaxTime, TArray<FExpectedStep>& Out, double& LoopLen)
 	{
@@ -59,8 +59,9 @@ namespace
 				(*O)->TryGetStringField(TEXT("view"), S.View);
 				(*O)->TryGetNumberField(TEXT("dur"), S.Dur);
 				(*O)->TryGetNumberField(TEXT("spin"), S.Spin);
+				(*O)->TryGetStringField(TEXT("key"), S.Key);
+				(*O)->TryGetBoolField(TEXT("on"), S.bOn);
 				if (S.Do == TEXT("wait")) T += S.Dur;
-				if (S.Do == TEXT("toggle") || S.Do == TEXT("strike")) continue; // skipped by the adapter, like the sample
 				if (S.Time <= MaxTime) Out.Add(S);
 			}
 		return true;
@@ -95,9 +96,8 @@ bool FPSPreviewTest::RunTest(const FString& Parameters)
 		Pl.Begin(Def.Preview, Defaults);
 		TArray<FPSPreviewAction> Actions;
 		for (double T = 0.0; T < Total; T += 0.5) Pl.Advance(0.5, Actions);
-		TArray<FPSPreviewLogEntry> Run, Skipped;
-		for (const FPSPreviewLogEntry& E : Pl.Log) (E.Kind == EPSPreviewStepKind::Toggle || E.Kind == EPSPreviewStepKind::Strike ? Skipped : Run).Add(E);
-		if (TestEqual(TEXT("executed steps (without storm / strike) = expected.json"), Run.Num(), Want.Num()))
+		const TArray<FPSPreviewLogEntry>& Run = Pl.Log;
+		if (TestEqual(TEXT("executed steps (storm / strike included) = expected.json"), Run.Num(), Want.Num()))
 			for (int32 I = 0; I < Want.Num(); I++)
 			{
 				const FString Tag = FString::Printf(TEXT("run[%d]"), I);
@@ -105,19 +105,31 @@ bool FPSPreviewTest::RunTest(const FString& Parameters)
 				TestEqual(*(Tag + TEXT(" kind")), FString(KindName(Run[I].Kind)), Want[I].Do);
 				TestTrue(*FString::Printf(TEXT("%s time %.3f = %.3f"), *Tag, Run[I].Time, Want[I].Time), FMath::Abs(Run[I].Time - Want[I].Time) < kTol);
 			}
-		int32 SkippedPerLoop = 0;
-		for (const FPSPreviewStep& S : Def.Preview) if (PSPreviewConst::IsSkipped(S.Kind)) SkippedPerLoop++;
-		TestEqual(TEXT("storm / strike steps are run (2 loops) but take no time and make no action"), Skipped.Num(), 2 * SkippedPerLoop);
-		// view steps -> actions with (view, dur, spin ?? 0)
+		// view steps -> view actions with (view, dur, spin ?? 0); toggle / strike steps -> effect actions (T13) at their exact script time, in order
 		TArray<FExpectedStep> WantViews = Want.FilterByPredicate([](const FExpectedStep& S) { return S.Do == TEXT("view"); });
-		if (TestEqual(TEXT("view actions = view steps"), Actions.Num(), WantViews.Num()))
+		TArray<FExpectedStep> WantFx = Want.FilterByPredicate([](const FExpectedStep& S) { return S.Do == TEXT("toggle") || S.Do == TEXT("strike"); });
+		const TArray<FPSPreviewAction> Views = Actions.FilterByPredicate([](const FPSPreviewAction& A) { return A.Kind == EPSPreviewStepKind::View; });
+		const TArray<FPSPreviewAction> Fx = Actions.FilterByPredicate([](const FPSPreviewAction& A) { return PSPreviewConst::IsEffect(A.Kind); });
+		TestEqual(TEXT("every action is a view or an effect"), Views.Num() + Fx.Num(), Actions.Num());
+		if (TestEqual(TEXT("view actions = view steps"), Views.Num(), WantViews.Num()))
 			for (int32 I = 0; I < WantViews.Num(); I++)
 			{
-				TestEqual(*FString::Printf(TEXT("action[%d] view"), I), Actions[I].View, WantViews[I].View);
-				TestEqual(*FString::Printf(TEXT("action[%d] dur"), I), Actions[I].Dur, WantViews[I].Dur);
-				TestEqual(*FString::Printf(TEXT("action[%d] spin (unset = 0)"), I), Actions[I].Spin, WantViews[I].Spin);
+				TestEqual(*FString::Printf(TEXT("action[%d] view"), I), Views[I].View, WantViews[I].View);
+				TestEqual(*FString::Printf(TEXT("action[%d] dur"), I), Views[I].Dur, WantViews[I].Dur);
+				TestEqual(*FString::Printf(TEXT("action[%d] spin (unset = 0)"), I), Views[I].Spin, WantViews[I].Spin);
 			}
-		AddInfo(FString::Printf(TEXT("Preview: loop %.1f s, %d steps run in 2 loops + 2 steps of the third (%d skipped), %d fly actions"), LoopLen, Run.Num(), Skipped.Num(), Actions.Num()));
+		if (TestTrue(TEXT("the script has storm / strike steps"), WantFx.Num() > 0) && TestEqual(TEXT("effect actions = toggle / strike steps"), Fx.Num(), WantFx.Num()))
+			for (int32 I = 0; I < WantFx.Num(); I++)
+			{
+				TestEqual(*FString::Printf(TEXT("fx[%d] kind"), I), FString(KindName(Fx[I].Kind)), WantFx[I].Do);
+				TestTrue(*FString::Printf(TEXT("fx[%d] time %.3f = %.3f"), I, Fx[I].Time, WantFx[I].Time), FMath::Abs(Fx[I].Time - WantFx[I].Time) < kTol);
+				if (WantFx[I].Do == TEXT("toggle"))
+				{
+					TestEqual(*FString::Printf(TEXT("fx[%d] key"), I), Fx[I].Key, WantFx[I].Key);
+					TestEqual(*FString::Printf(TEXT("fx[%d] on"), I), Fx[I].bOn, WantFx[I].bOn);
+				}
+			}
+		AddInfo(FString::Printf(TEXT("Preview: loop %.1f s, %d steps run in 2 loops + 2 steps of the third, %d fly actions, %d storm / strike actions"), LoopLen, Run.Num(), Views.Num(), Fx.Num()));
 
 		// ---- 3. the loop closes
 		TestEqual(TEXT("2 loops closed"), Pl.Loops, 2);

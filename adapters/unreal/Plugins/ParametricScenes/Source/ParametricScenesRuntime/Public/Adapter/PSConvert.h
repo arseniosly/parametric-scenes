@@ -78,6 +78,12 @@ namespace PSConvert
 	 */
 	PARAMETRICSCENESRUNTIME_API FTransform ToUETransform(const FPSPrimitive& Prim);
 
+	/**
+	 * Template ids whose mesh is a UNIT mesh (100 cm box, pivot in the centre) scaled like a block by the part size, not a mesh in cm at scale 1: the rocks and grass
+	 * tufts of PSPatches (ids in PSPatches::kRockTemplates / kTuftTemplate). The generator templates (arch-block, transom) are not. Nothing to tune here.
+	 */
+	PARAMETRICSCENESRUNTIME_API bool IsUnitTemplate(const FString& TemplateId);
+
 	/** Same as ToUETransform(const FPSPrimitive&) from the raw frame, size and shape (used by tests and synthetic parts). */
 	PARAMETRICSCENESRUNTIME_API FTransform ToUETransform(const FPSCFrame& Cf, const FVector& Size, EPSShape Shape);
 

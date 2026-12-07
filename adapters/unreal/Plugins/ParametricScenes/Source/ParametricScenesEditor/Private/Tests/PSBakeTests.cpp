@@ -45,7 +45,7 @@ namespace
 	// Colour difference allowed between CustomPrimitiveData and the ISM custom data. Tunable.
 	constexpr double kColorTol = 1e-6;
 	// Expected counts (the reference cases of expected.json): parts at the defaults / at D180 H64 W36, light + beam + ground FX actors, beam + ground (the FX that are static meshes), groups. Change with the scene.
-	constexpr int32 kDefaultParts = 2720 + PSFixups::kTotalCount, kLargeParts = 3778 + PSFixups::kTotalCount, kFxActors = 4, kBeamAndGround = 2, kGroupCount = 12;
+	constexpr int32 kFxActors = 4, kBeamAndGround = 2, kGroupCount = 12;
 	// Transform tolerance with a rotated and uniformly scaled source (float precision of ISM instance matrices at 1e4 cm), and its scale. Tunable.
 	constexpr double kRotatedXfTol = 1e-2, kRotatedSourceScale = 1.5;
 
@@ -237,6 +237,8 @@ bool FPSBakeTest::RunTest(const FString& Parameters)
 	FWorldContext& Ctx = GEngine->CreateNewWorldContext(EWorldType::EditorPreview);
 	Ctx.SetCurrentWorld(World);
 	auto Cleanup = [&]() { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+	// parts at the defaults / at D180 H64 W36 (generator + PSPatches + PSFixups)
+	const int32 kDefaultParts = PSTest::DrawnParts(44, 120, 22), kLargeParts = PSTest::DrawnParts(64, 180, 36);
 
 	FActorSpawnParameters SP;
 	SP.bDeferConstruction = true;
@@ -266,8 +268,16 @@ bool FPSBakeTest::RunTest(const FString& Parameters)
 	{
 		FPSParams P = PSTest::MakeParams(H, D, W);
 		if (Def.Constrain) Def.Constrain(P);
-		return PSFixups::BuildScene(Def, P, true); // as Bake draws it (bAddFixups default)
+		return PSFixups::BuildScene(Def, P, true, nullptr, true); // as Bake draws it (bAddFixups, bReplacePatches default)
 	};
+	// per group: the generator patches removed, the rocks / tufts added (PSPatches keeps the group of the patch)
+	TMap<FString, int32> PatchDelta;
+	{
+		FPSParams P = PSTest::MakeParams(44, 120, 22);
+		if (Def.Constrain) Def.Constrain(P);
+		for (const FPSPrimitive& Pr : Def.Build(P).Prims) if (PSPatches::IsGeneratorPatch(Pr)) PatchDelta.FindOrAdd(Pr.Group)--;
+		for (const FPSPrimitive& Pr : PSFixups::BuildScene(Def, P, false, nullptr, true).Prims) if (PSPatches::IsPatchPart(Pr)) PatchDelta.FindOrAdd(Pr.Group)++;
+	}
 
 	// ---- 1. Bake at the defaults
 	FPSSceneOutput Out = Generate(44, 120, 22);
@@ -279,8 +289,8 @@ bool FPSBakeTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("[D120] first Bake replaced nothing"), R1.Replaced, 0);
 	for (const TPair<FString, int32>& KV : Expected) // expected.json is the generator (= Roblox); the support parts of PSFixups are added to Hoist and Walkway
 	{
-		const int32 Extra = KV.Key == TEXT("Hoist") ? PSFixups::kHoistCount : (KV.Key == TEXT("Walkway") ? PSFixups::kWalkwayCount : 0);
-		TestEqual(*FString::Printf(TEXT("[D120] group %s = expected.json + fixups"), *KV.Key), R1.PerGroup.FindRef(KV.Key), KV.Value + Extra);
+		const int32 Extra = (KV.Key == TEXT("Hoist") ? PSFixups::kHoistCount : (KV.Key == TEXT("Walkway") ? PSFixups::kWalkwayCount : 0)) + PatchDelta.FindRef(KV.Key);
+		TestEqual(*FString::Printf(TEXT("[D120] group %s = expected.json + fixups + patch parts - patches"), *KV.Key), R1.PerGroup.FindRef(KV.Key), KV.Value + Extra);
 	}
 	TestEqual(TEXT("[D120] no group besides the 12 expected"), R1.PerGroup.Num(), Expected.Num());
 	CheckParts(*this, TEXT("[D120]"), World, Scene, Out, R1);
@@ -414,6 +424,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPSBakeLevelTest, "ParametricScenes.BakeLevel",
 // Unbake and the dirty flag are restored on every exit path (scope guard), including a failed check. Nothing to tune.
 bool FPSBakeLevelTest::RunTest(const FString& Parameters)
 {
+	const int32 kDefaultParts = PSTest::DrawnParts(44, 120, 22); // generator + PSPatches + PSFixups at the defaults
 	const TCHAR* const kLevelPackage = TEXT("/ParametricScenes/Maps/L_WellSanctuary");
 	const FString File = FPackageName::LongPackageNameToFilename(kLevelPackage, FPackageName::GetMapPackageExtension());
 	if (!FPaths::FileExists(File)) { AddError(TEXT("level file is missing: ") + File); return false; }

@@ -5,6 +5,7 @@
 #include "Adapter/PSConvert.h"
 #include "Adapter/PSSceneActor.h"
 #include "Scenes/PSWellSanctuary.h"
+#include "Weather/PSStorm.h"
 
 #include "CineCameraActor.h"
 #include "CineCameraComponent.h"
@@ -144,6 +145,15 @@ void APSViewController::ResolveLinks()
 		Camera = W->SpawnActor<ACineCameraActor>(FVector::ZeroVector, FRotator::ZeroRotator, SP);
 		if (Camera) { Camera->Tags.AddUnique(kCameraName); UE_LOG(LogPSView, Display, TEXT("PSView: PS_Camera not in the level, spawned")); }
 	}
+	if (!Storm)
+		for (TActorIterator<APSStormActor> It(W); It; ++It) { Storm = *It; break; }
+	if (!Storm && W->IsGameWorld()) // a level made before T13: the storm is spawned for the game (the editor level is not changed; make_assets.ps1 adds PS_Storm to it)
+	{
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Storm = W->SpawnActor<APSStormActor>(FVector::ZeroVector, FRotator::ZeroRotator, SP);
+		if (Storm) UE_LOG(LogPSView, Display, TEXT("PSView: no APSStormActor in the level, spawned one"));
+	}
 }
 
 // Camera setup. Manually changeable: the sensor (PSConvert::SensorWidthMm / SensorHeightMm, 16:9), the focal length limits.
@@ -175,7 +185,7 @@ void APSViewController::ApplyToCamera()
 	Camera->GetCineCameraComponent()->SetCurrentFocalLength(static_cast<float>(Focal));
 }
 
-// Loads the assets, adds IMC_PS to the local player and binds the 7 actions (trigger Started = one call per key press).
+// Loads the assets, adds IMC_PS to the local player and binds the 9 actions (trigger Started = one call per key press).
 void APSViewController::SetupInput(APlayerController* PC)
 {
 	if (!PC) return;
@@ -183,6 +193,7 @@ void APSViewController::SetupInput(APlayerController* PC)
 	LoadIfEmpty(ActionView1, TEXT("IA_PS_View1")); LoadIfEmpty(ActionView2, TEXT("IA_PS_View2")); LoadIfEmpty(ActionView3, TEXT("IA_PS_View3"));
 	LoadIfEmpty(ActionTop, TEXT("IA_PS_Top")); LoadIfEmpty(ActionPlayer, TEXT("IA_PS_Player"));
 	LoadIfEmpty(ActionPreview, TEXT("IA_PS_Preview")); LoadIfEmpty(ActionReset, TEXT("IA_PS_Reset"));
+	LoadIfEmpty(ActionStorm, TEXT("IA_PS_Storm")); LoadIfEmpty(ActionStrike, TEXT("IA_PS_Strike"));
 	if (!MappingContext) UE_LOG(LogPSView, Warning, TEXT("PSView: IMC_PS is not set and could not be loaded from /ParametricScenes/Input (run make_assets.ps1); the keys will not work"));
 	ULocalPlayer* LP = PC->GetLocalPlayer();
 	UEnhancedInputLocalPlayerSubsystem* Sub = LP ? LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
@@ -199,6 +210,7 @@ void APSViewController::SetupInput(APlayerController* PC)
 	Bind(ActionView1, &APSViewController::OnView1); Bind(ActionView2, &APSViewController::OnView2); Bind(ActionView3, &APSViewController::OnView3);
 	Bind(ActionTop, &APSViewController::OnTop); Bind(ActionPlayer, &APSViewController::OnPlayer);
 	Bind(ActionPreview, &APSViewController::OnPreview); Bind(ActionReset, &APSViewController::OnReset);
+	Bind(ActionStorm, &APSViewController::OnStorm); Bind(ActionStrike, &APSViewController::OnStrike);
 }
 
 // Start: links, camera config, input, view target = PS_Camera, then flyTo(StartView, StartFlyDuration) finished at once (like flyTo("overview", 0.01)).
@@ -382,6 +394,7 @@ void APSViewController::StartPreview()
 	const FPSParams D = PSDefaults(Def);
 	bPreviewing = true;
 	Spin = 0.0;
+	bStormBeforePreview = Storm && Storm->bStormOn; // the script switches the storm; the exit puts this back
 	if (Scene) { Scene->H = D.FindRef(TEXT("H")); Scene->D = D.FindRef(TEXT("D")); Scene->W = D.FindRef(TEXT("W")); }
 	Player.Begin(Def.Preview, D);
 	PreviewThrottle.MarkDirty();
@@ -414,6 +427,7 @@ void APSViewController::StopPreview()
 	Spin = 0.0;
 	if (Scene) { Scene->H = Final.FindRef(TEXT("H")); Scene->D = Final.FindRef(TEXT("D")); Scene->W = Final.FindRef(TEXT("W")); }
 	PreviewThrottle.MarkDirty();
+	if (Storm && bPreviewDrivesStorm) Storm->SetStorm(bStormBeforePreview); // T13: the storm returns to its state before the preview (it eases there, the stones dry slowly)
 	FlyTo(PreviewExitView);
 	UE_LOG(LogPSView, Display, TEXT("PSPreview: OFF (rounded H=%g D=%g W=%g, flying to %s, %d rebuilds so far)"), Final.FindRef(TEXT("H")), Final.FindRef(TEXT("D")),
 		Final.FindRef(TEXT("W")), *PreviewExitView.ToString(), PreviewRebuilds);
@@ -512,8 +526,9 @@ void APSViewController::TickPreviewRebuild()
 	OnParamsChanged.Broadcast();
 }
 
-// Preview part of the frame: clock += dt; the script runs (view steps -> FlyTo + spin, with the fly already Lead seconds old; param tweens -> Player.P, dirty); the
-// throttled rebuild. Also runs after the exit (the last rebuild of the rounded values). Nothing to tune.
+// Preview part of the frame: clock += dt; the script runs (view steps -> FlyTo + spin, with the fly already Lead seconds old; param tweens -> Player.P, dirty;
+// T13: toggle "storm" -> Storm->SetStorm(on), strike -> Storm->Strike(), unless bPreviewDrivesStorm is false (ps.Preview sim: virtual time, only logged); the throttled
+// rebuild. Also runs after the exit (the last rebuild of the rounded values). Nothing to tune. Without a storm actor the toggle / strike steps only appear in the verbose log.
 void APSViewController::AdvancePreview(double Dt)
 {
 	Clock += FMath::Max(Dt, 0.0);
@@ -523,6 +538,18 @@ void APSViewController::AdvancePreview(double Dt)
 		Player.Advance(Dt, Actions);
 		for (const FPSPreviewAction& A : Actions)
 		{
+			if (A.Kind == EPSPreviewStepKind::Toggle)
+			{
+				if (Storm && bPreviewDrivesStorm && A.Key == TEXT("storm")) Storm->SetStorm(A.bOn);
+				UE_LOG(LogPSView, Verbose, TEXT("PSPreview: step %d toggle %s %d at %.3f s"), A.StepIndex, *A.Key, A.bOn ? 1 : 0, A.Time);
+				continue;
+			}
+			if (A.Kind == EPSPreviewStepKind::Strike)
+			{
+				if (Storm && bPreviewDrivesStorm) Storm->Strike();
+				UE_LOG(LogPSView, Verbose, TEXT("PSPreview: step %d strike at %.3f s"), A.StepIndex, A.Time);
+				continue;
+			}
 			FlyTo(FName(*A.View), A.Dur);
 			FlyElapsed = A.Lead - Dt; // Step(Dt) of the same Update adds the Dt back: the fly is Lead seconds old after this frame
 			Spin = A.Spin; // main.client.ts: spin = st.spin ?? 0
@@ -572,6 +599,10 @@ void APSViewController::OnPlayer(const FInputActionValue&) { if (!bPreviewing) P
 void APSViewController::OnPreview(const FInputActionValue&) { TogglePreview(); }
 // Key R (IA_PS_Reset): H/D/W back to the defaults; ignored while the preview runs.
 void APSViewController::OnReset(const FInputActionValue&) { if (!bPreviewing) ResetParams(); }
+// Key N (IA_PS_Storm): storm on / off (APSStormActor::ToggleStorm, eased); works during the preview too (the preview exit restores the state before it). Nothing to tune.
+void APSViewController::OnStorm(const FInputActionValue&) { if (Storm) Storm->ToggleStorm(); }
+// Key L (IA_PS_Strike): one lightning strike now (APSStormActor::Strike; bStrikeNeedsStorm decides whether it works in clear weather). Nothing to tune.
+void APSViewController::OnStrike(const FInputActionValue&) { if (Storm) Storm->Strike(); }
 
 // ---------------------------------------------------------------- console command ps.Preview
 
@@ -604,7 +635,8 @@ namespace
 	constexpr int32 kSimStepsPerLogLine = 20;        // the step list is printed in lines of this many entries (a log line is cut at about 1000 characters)
 
 	// ps.Preview sim <seconds> [dt]: runs the preview in virtual time (no waiting) and prints the result. Real rebuilds are limited by kSimRealRebuildEvery, the
-	// 0.12 s throttle and the number of throttled steps are unchanged. Also prints the measured wall time.
+	// 0.12 s throttle and the number of throttled steps are unchanged. The storm / strike steps are only logged (bPreviewDrivesStorm = false): the virtual time must
+	// not switch the real storm or use up the strike random stream of the storm actor. Also prints the measured wall time.
 	void RunSim(APSViewController* C, const TArray<FString>& Args)
 	{
 		const double Seconds = Args.Num() > 1 ? FCString::Atod(*Args[1]) : FPSPreviewPlayer::LoopLength(PSWell::GetSceneDef().Preview) + kSimExtraSeconds;
@@ -613,8 +645,9 @@ namespace
 		if (C->bPreviewing) C->StopPreview();
 		const int32 Steps0 = C->GetPreviewRebuildCount(), Real0 = C->GetPreviewRealRebuildCount();
 		C->PreviewRebuildStride = kSimRealRebuildEvery;
+		C->bPreviewDrivesStorm = false;
 		C->StartPreview();
-		if (!C->bPreviewing) { C->PreviewRebuildStride = 1; return; }
+		if (!C->bPreviewing) { C->PreviewRebuildStride = 1; C->bPreviewDrivesStorm = true; return; }
 		C->EditPreviewPlayer().bRecordLog = true;
 		int32 Frames = 0;
 		for (double T = 0.0; T < Seconds; T += Dt, Frames++) C->Update(Dt);
@@ -631,6 +664,7 @@ namespace
 		C->EditPreviewPlayer().bRecordLog = false;
 		C->PreviewRebuildStride = 1; // the exit rebuild is a real one
 		C->StopPreview();
+		C->bPreviewDrivesStorm = true;
 		for (int32 I = 0; I < kSimExitMaxFrames && (I < kSimExitMinFrames || C->IsFlying()); I++) C->Update(Dt); // exit: the throttled rebuild and the fly to overview
 		UE_LOG(LogPSView, Display, TEXT("ps.Preview sim exit: previewing=%d H=%g D=%g W=%g scene H=%g D=%g W=%g spin=%g flying=%d; wall time %.2f s"), C->bPreviewing ? 1 : 0, P.P.FindRef(TEXT("H")), P.P.FindRef(TEXT("D")),
 			P.P.FindRef(TEXT("W")), C->Scene ? C->Scene->H : 0.0, C->Scene ? C->Scene->D : 0.0, C->Scene ? C->Scene->W : 0.0, C->GetSpin(), C->IsFlying() ? 1 : 0, FPlatformTime::Seconds() - Wall0);
@@ -662,6 +696,7 @@ namespace
 				C->GetPreviewRebuildCount(), P.P.FindRef(TEXT("H")), P.P.FindRef(TEXT("D")), P.P.FindRef(TEXT("W")), C->GetSpin());
 		}
 		else if (Cmd == TEXT("sim")) RunSim(C, Args);
+		else if (Cmd == TEXT("view") && Args.Num() > 1) C->FlyTo(FName(*Args[1]), 0.0); // jump to a view (overview, eye, storm, ...): screenshots / checks
 		else if (Cmd == TEXT("perf")) // ps.Preview perf <seconds> [flight] [quit]
 		{
 			const double Sec = Args.Num() > 1 ? FMath::Max(FCString::Atod(*Args[1]), 1.0) : 20.0;
@@ -673,6 +708,6 @@ namespace
 	}
 
 	FAutoConsoleCommandWithWorldAndArgs GPSPreviewCommand(TEXT("ps.Preview"),
-		TEXT("Auto preview of the parametric scene (same as the key V). ps.Preview [on|off|toggle|status|sim <seconds> [dt]|perf <seconds> [flight] [quit]]; perf measures real frame times; sim runs the script in virtual time and logs it. Game / PIE only."),
+		TEXT("Auto preview of the parametric scene (same as the key V). ps.Preview [on|off|toggle|status|view <name>|sim <seconds> [dt]|perf <seconds> [flight] [quit]]; perf measures real frame times; sim runs the script in virtual time and logs it. Game / PIE only."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&RunPreviewCommand));
 }

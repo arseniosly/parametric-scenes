@@ -71,14 +71,17 @@ void FPSPreviewPlayer::Advance(double Dt, TArray<FPSPreviewAction>& OutActions)
 		const int32 Index = NextStep++;
 		const FPSPreviewStep& St = Steps[Index];
 		if (bRecordLog) Log.Add({ Index, WaitUntil, St.Kind });
-		if (!PSPreviewConst::IsSkipped(St.Kind)) // Toggle / Strike: skipped like the sample (no time, no effect), they only appear in the log
 		switch (St.Kind)
 		{
 		case EPSPreviewStepKind::View:
+		case EPSPreviewStepKind::Toggle: // T13: the storm switch and the strike act (the controller drives APSStormActor); they take no script time
+		case EPSPreviewStepKind::Strike:
 		{
 			FPSPreviewAction A;
+			A.Kind = St.Kind;
 			A.StepIndex = Index; A.Time = WaitUntil; A.Lead = Target - WaitUntil; A.View = St.View; A.Dur = St.Dur;
 			A.Spin = St.Spin.IsSet() ? St.Spin.GetValue() : 0.0;
+			A.Key = St.Key; A.bOn = St.bOn;
 			OutActions.Add(A);
 			break;
 		}

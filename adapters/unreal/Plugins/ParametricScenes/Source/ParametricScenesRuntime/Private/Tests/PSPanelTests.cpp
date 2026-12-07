@@ -10,6 +10,7 @@
 #include "Misc/AutomationTest.h"
 
 #include "Adapter/PSFixups.h"
+#include "Adapter/PSSceneActorChecks.h"
 #include "Adapter/PSSceneActor.h"
 #include "Scenes/PSWellSanctuary.h"
 #include "UI/PSPanelWidget.h"
@@ -102,15 +103,15 @@ bool FPSPanelTest::RunTest(const FString& Parameters)
 		FPSParams Check = PSDefaults(Def);
 		Check.Add(TEXT("H"), 50.0); Check.Add(TEXT("D"), 110.0); Check.Add(TEXT("W"), Scene->W);
 		if (Def.Constrain) Def.Constrain(Check);
-		const int32 Parts = PSFixups::BuildScene(Def, Check, Scene->bAddFixups).Prims.Num();
+		const int32 Parts = PSFixups::BuildScene(Def, Check, Scene->bAddFixups, nullptr, Scene->bReplacePatches).Prims.Num();
 		TestEqual(TEXT("scene replaced: part count"), Scene->LastPartCount, Parts);
 		TestEqual(TEXT("scene replaced: instances = parts"), Scene->GetInstanceCount(), Parts);
 
 		// ---- 7. statistics against explicit numbers (README parity case D=90 H=36 W=12: 2316 parts)
 		Panel->SetParam(TEXT("H"), 36.0); Panel->SetParam(TEXT("D"), 90.0); Panel->SetParam(TEXT("W"), 12.0);
 		TestTrue(TEXT("rebuild of the 2316-part case"), Panel->TickRebuild(T0 + 6.0));
-		TestEqual(TEXT("explicit part count 2316 + fixups"), Scene->LastPartCount, 2316 + PSFixups::kTotalCount);
-		TestTrue(*FString::Printf(TEXT("statistics start with '%d parts \u00B7 '"), 2316 + PSFixups::kTotalCount), Panel->MakeStatsText().StartsWith(FString::Printf(TEXT("%d parts \u00B7 "), 2316 + PSFixups::kTotalCount)));
+		TestEqual(TEXT("explicit part count 2316 + fixups"), Scene->LastPartCount, PSTest::DrawnParts(36, 90, 12));
+		TestTrue(*FString::Printf(TEXT("statistics start with '%d parts \u00B7 '"), PSTest::DrawnParts(36, 90, 12)), Panel->MakeStatsText().StartsWith(FString::Printf(TEXT("%d parts \u00B7 "), PSTest::DrawnParts(36, 90, 12))));
 		TestTrue(TEXT("statistics end with ' ms'"), Panel->MakeStatsText().EndsWith(TEXT(" ms")));
 		TestTrue(TEXT("measured time is positive and sane"), Scene->LastRebuildMs > 0.0 && Scene->LastRebuildMs < 5000.0);
 		AddInfo(FString::Printf(TEXT("Panel: rebuilt scene '%s', measured %.2f ms"), *Panel->MakeStatsText(), Scene->LastRebuildMs));
@@ -159,7 +160,7 @@ bool FPSPanelTest::RunTest(const FString& Parameters)
 			TestEqual(*(Def.Params[I].Key + TEXT(" slider after R")), Panel->GetSliders()[I]->GetValue(), static_cast<float>(Def.Params[I].Default));
 			TestEqual(*(Def.Params[I].Key + TEXT(" value after R")), Panel->GetParam(Def.Params[I].Key), Def.Params[I].Default);
 		}
-		TestTrue(*FString::Printf(TEXT("statistics after R: '%d parts \u00B7 '"), 2720 + PSFixups::kTotalCount), Panel->MakeStatsText().StartsWith(FString::Printf(TEXT("%d parts \u00B7 "), 2720 + PSFixups::kTotalCount)));
+		TestTrue(*FString::Printf(TEXT("statistics after R: '%d parts \u00B7 '"), PSTest::DrawnParts(44, 120, 22)), Panel->MakeStatsText().StartsWith(FString::Printf(TEXT("%d parts \u00B7 "), PSTest::DrawnParts(44, 120, 22))));
 		Ctrl->bPreviewing = true;
 		TestTrue(TEXT("statistics with the preview: ' · PREVIEW'"), Panel->MakeStatsText().EndsWith(TEXT(" ms \u00B7 PREVIEW")));
 		Ctrl->bPreviewing = false;

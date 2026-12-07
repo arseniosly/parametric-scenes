@@ -15,6 +15,7 @@
 #include "PSViewController.generated.h"
 
 class APSSceneActor;
+class APSStormActor;
 class UPSPanelWidget;
 class ACineCameraActor;
 class APlayerController;
@@ -39,7 +40,7 @@ struct PARAMETRICSCENESRUNTIME_API FPSShot
 /**
  * Views, smooth fly, spin and keys. Placed in L_WellSanctuary (label PS_ViewController); finds the APSSceneActor and the CineCamera
  * PS_Camera of its level (spawns the camera if missing). Ticks in the game; ticks in the editor only when bTickInEditor is on.
- * Input (Enhanced Input, IMC_PS) is bound in the game only: 1 overview, 2 eye, 3 banner, T top, P free camera, V auto preview, R reset.
+ * Input (Enhanced Input, IMC_PS) is bound in the game only: 1 overview, 2 eye, 3 banner, T top, P free camera, V auto preview, R reset, N storm, L lightning (T13).
  */
 UCLASS(BlueprintType, meta = (DisplayName = "PS View Controller"))
 class PARAMETRICSCENESRUNTIME_API APSViewController : public AActor
@@ -59,6 +60,10 @@ public:
 	/** The scripted camera. Empty = the ACineCameraActor tagged / labelled PS_Camera, else a new one is spawned. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Links")
 	TObjectPtr<ACineCameraActor> Camera;
+
+	/** The thunderstorm (keys N / L, the preview steps "toggle storm" and "strike"). Empty = the first APSStormActor of the level; a game world without one gets a new one. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "PS|Links")
+	TObjectPtr<APSStormActor> Storm;
 
 	// ---- settings
 
@@ -122,6 +127,8 @@ public:
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionPlayer;
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionPreview;
 	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionReset;
+	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionStorm;
+	UPROPERTY(EditAnywhere, Category = "PS|Input") TObjectPtr<UInputAction> ActionStrike;
 
 	// ---- events (the size panel listens)
 
@@ -222,6 +229,8 @@ public:
 	 * so that 128 s of virtual time do not mean hundreds of synchronous rebuilds). The throttle itself (0.12 s) and the count are the same.
 	 */
 	int32 PreviewRebuildStride = 1;
+	/** true = the preview steps "toggle storm" / "strike" switch the storm actor (the game); false = they are only logged (`ps.Preview sim`, virtual time). */
+	bool bPreviewDrivesStorm = true;
 	/** Number of throttled steps that really called Scene->Rebuild (equals GetPreviewRebuildCount while the stride is 1). */
 	int32 GetPreviewRealRebuildCount() const { return PreviewRealRebuilds; }
 	/** Clock of the rebuild throttle, seconds (sum of all Update dts). */
@@ -267,6 +276,7 @@ protected:
 
 private:
 	friend class FPSPreviewTest; // the automation test reads FlyElapsed and calls the key handlers outside PIE
+	friend class FPSStormPreviewTest; // T13: the storm test calls the keys N / L outside PIE
 	/** Current state (Roblox CFrame + vertical fov) = what the scripted camera shows. */
 	FPSShot Cur;
 	/** Fly in progress: start / end shots, elapsed and total seconds. */
@@ -278,6 +288,8 @@ private:
 	/** True while PS_Camera is the view (false in the free camera mode). */
 	bool bScripted = false;
 	bool bStarted = false;
+	/** Storm switch before the preview started (the preview toggles the storm; its exit puts this back). */
+	bool bStormBeforePreview = false;
 	/** Preview: the script player, the rebuild throttle, the clock of the throttle and the number of rebuilds. */
 	FPSPreviewPlayer Player;
 	FPSRebuildThrottle PreviewThrottle;
@@ -324,6 +336,10 @@ private:
 	void OnPreview(const FInputActionValue&);
 	/** Key R: reset H/D/W to the defaults (ignored while bPreviewing; refused while the scene is baked). */
 	void OnReset(const FInputActionValue&);
+	/** Key N: storm on / off (APSStormActor::ToggleStorm). Works also during the preview (the preview exit puts the storm back as it was before the preview). */
+	void OnStorm(const FInputActionValue&);
+	/** Key L: one lightning strike (APSStormActor::Strike; refused while the storm is off). */
+	void OnStrike(const FInputActionValue&);
 	/** Sets the horizontal fov of the player camera from the vertical FreeCameraFov and the current viewport aspect (called every tick in the free mode). */
 	void UpdateFreeCameraFov(APlayerController* PC);
 };

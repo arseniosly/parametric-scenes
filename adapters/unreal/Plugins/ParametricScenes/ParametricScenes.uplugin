@@ -15,6 +15,7 @@
 		{ "Name": "ParametricScenesEditor", "Type": "Editor", "LoadingPhase": "Default" }
 	],
 	"Plugins": [
-		{ "Name": "EnhancedInput", "Enabled": true }
+		{ "Name": "EnhancedInput", "Enabled": true },
+		{ "Name": "Niagara", "Enabled": true }
 	]
 }
